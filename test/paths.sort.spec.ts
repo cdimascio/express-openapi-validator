@@ -35,6 +35,20 @@ describe('url sorter', () => {
     expect(urls[2].expressRoute).to.equal(expected[2]);
     expect(urls[3].expressRoute).to.equal(expected[3]);
   });
+
+  it('should sort static segments before dynamic ones regardless of param names', async () => {
+    const urls = asRouteMetadatas([
+      '/endpoint/:app/:refType/:refId',
+      '/endpoint/:app/:uuid/download',
+    ]);
+
+    urls.sort(sortRoutes);
+
+    expect(urls.map(u => u.expressRoute)).to.deep.equal([
+      '/endpoint/:app/:uuid/download',
+      '/endpoint/:app/:refType/:refId',
+    ]);
+  });
 });
 
 function asRouteMetadatas(urls: string[]) {
