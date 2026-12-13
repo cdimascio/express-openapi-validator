@@ -1,5 +1,11 @@
 ##  (2026-12-13)
 
+* v5.7.1 update deps and fix audits (#1288) ([e2a8299](https://github.com/cdimascio/express-openapi-validator/commit/e2a8299)), closes [#1288](https://github.com/cdimascio/express-openapi-validator/issues/1288)
+
+
+
+##  (2026-12-13)
+
 * fix: escape literal characters in path templates (#1276) ([5591675](https://github.com/cdimascio/express-openapi-validator/commit/5591675)), closes [#1276](https://github.com/cdimascio/express-openapi-validator/issues/1276)
 * fix: handle valueless  query params (#1258) ([2548e53](https://github.com/cdimascio/express-openapi-validator/commit/2548e53)), closes [#1258](https://github.com/cdimascio/express-openapi-validator/issues/1258)
 * fix: package.json & package-lock.json to reduce vulnerabilities ([b9a6b0a](https://github.com/cdimascio/express-openapi-validator/commit/b9a6b0a))
