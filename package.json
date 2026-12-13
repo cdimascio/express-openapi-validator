@@ -1,6 +1,6 @@
 {
   "name": "express-openapi-validator",
-  "version": "5.7.0",
+  "version": "5.7.1",
   "description": "Automatically validate API requests and responses with OpenAPI 3 and Express.",
   "main": "dist/index.js",
   "scripts": {
@@ -13,9 +13,7 @@
     "test:debug": "mocha -r source-map-support/register -r ts-node/register --inspect-brk --files --recursive 'test/**/*.spec.ts' 'test/*.spec.ts'",
     "test:coverage": "nyc mocha -r source-map-support/register -r ts-node/register --recursive 'test/**/*.spec.ts' 'test/*.spec.ts'",
     "test:reset": "rimraf node_modules && npm i && npm run compile && npm t",
-    "coveralls": "cat coverage/lcov.info | coveralls -v",
-    "codacy": "bash <(curl -Ls https://coverage.codacy.com/get.sh) report -r coverage/lcov.info",
-    "commit": "cz"
+    "codacy": "bash <(curl -Ls https://coverage.codacy.com/get.sh) report -r coverage/lcov.info"
   },
   "repository": {
     "url": "https://github.com/cdimascio/express-openapi-validator"
@@ -59,14 +57,12 @@
     "@types/supertest": "^6.0.3",
     "body-parser": "^2.2.2",
     "chai": "^6.2.2",
-    "commitizen": "^4.3.1",
     "cookie-parser": "^1.4.7",
-    "coveralls": "^3.1.1",
     "express": "^5.2.1",
-    "mocha": "^11.7.5",
+    "mocha": "^12.0.3",
     "morgan": "^1.10.0",
     "nodemon": "^3.1.11",
-    "nyc": "^17.1.0",
+    "nyc": "^18.0.0",
     "prettier": "^3.8.0",
     "rimraf": "^6.1.2",
     "source-map-support": "0.5.21",
@@ -76,5 +72,9 @@
   },
   "peerDependencies": {
     "express": "*"
+  },
+  "overrides": {
+    "glob": "^15.0.3",
+    "minimatch": "^11.0.13"
   }
 }
