@@ -5,7 +5,7 @@ import { createResponseAjv } from '../framework/ajv';
 import {
   augmentAjvErrors,
   ajvErrorsToValidatorError,
-  findResponseContent, useAjvCache,
+  findResponseContent,
 } from './util';
 import {
   OpenAPIV3,
@@ -103,7 +103,7 @@ export class ResponseValidator {
 
     let validators = this.validatorsCache[key];
     if (!validators) {
-      validators = this.buildValidators(responses, key);
+      validators = this.buildValidators(responses);
       this.validatorsCache[key] = validators;
     }
     return validators;
@@ -206,7 +206,7 @@ export class ResponseValidator {
    * @param responses
    * @returns a map of validators
    */
-  private buildValidators(responses: OpenAPIV3.ResponsesObject, ajvCacheKey: string): {
+  private buildValidators(responses: OpenAPIV3.ResponsesObject): {
     [key: string]: ValidateFunction;
   } {
     const validationTypes = (response) => {
@@ -289,7 +289,7 @@ export class ResponseValidator {
         const schema = contentTypeSchemas[contentType];
         schema.paths = this.spec.paths; // add paths for resolution with multi-file
         schema.components = this.spec.components; // add components for resolution w/ multi-file
-        const validator = useAjvCache(this.ajvBody, <object>schema, `${ajvCacheKey}-${code}-${contentType}`)
+        const validator = this.ajvBody.compile(schema);
         validators[code] = {
           ...validators[code],
           [contentType]: validator,

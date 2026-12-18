@@ -20,7 +20,6 @@ import {
   ContentType,
   ajvErrorsToValidatorError,
   augmentAjvErrors,
-  useAjvCache,
 } from './util';
 
 type OperationObject = OpenAPIV3.OperationObject;
@@ -88,7 +87,7 @@ export class RequestValidator {
     const key = `${index}-${req.method}-${path}`;
     let middleware = this.middlewareCache.get(key);
     if (!middleware) {
-      middleware = this.buildMiddleware(path, reqSchema, schema, key);
+      middleware = this.buildMiddleware(path, reqSchema, schema);
       this.middlewareCache.set(key, middleware);
     }
     return middleware(req, res, next, contentType);
@@ -112,7 +111,6 @@ export class RequestValidator {
     path: string,
     reqSchema: OperationObject,
     body: BodySchema,
-    ajvCacheKey: string,
   ) {
     const apiDoc = this.apiDoc;
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
@@ -121,7 +119,7 @@ export class RequestValidator {
     const validator = new Validator(this.apiDoc, parameters, body, {
       general: this.ajv,
       body: this.ajvBody,
-    }, ajvCacheKey);
+    });
 
     const allowUnknownQueryParameters = !!(
       reqSchema['x-eov-allow-unknown-query-parameters'] ??
@@ -319,7 +317,6 @@ class Validator {
       general: Ajv;
       body: Ajv;
     },
-    ajvCacheKey: string
   ) {
     this.apiDoc = apiDoc;
     this.schemaGeneral = this._schemaGeneral(parametersSchema);
@@ -328,8 +325,10 @@ class Validator {
       ...(<any>this.schemaGeneral).properties, // query, header, params props
       body: (<any>this.schemaBody).properties.body, // body props
     };
-    this.validatorGeneral = useAjvCache(ajv.general, this.schemaGeneral, ajvCacheKey);
-    this.validatorBody = useAjvCache(ajv.body, this.schemaBody, ajvCacheKey);
+    // The middleware cache owns these validators. Registering string keys
+    // with Ajv would share a namespace with user-defined schema IDs.
+    this.validatorGeneral = ajv.general.compile(this.schemaGeneral);
+    this.validatorBody = ajv.body.compile(this.schemaBody);
   }
 
   private _schemaGeneral(parameters: ParametersSchema): object {

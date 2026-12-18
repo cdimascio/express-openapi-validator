@@ -194,7 +194,9 @@ export class OpenApiValidator {
       let reqmw;
       middlewares.push(function requestMiddleware(req, res, next) {
         return pContext
-          .then(({ context: { apiDoc } }) => {
+          .then(({ context: { apiDoc, serial } }) => {
+            // An ignored route can still carry metadata from a mounted validator.
+            if (req.openapi?.serial !== serial) return next();
             reqmw = reqmw || self.requestValidationMiddleware(apiDoc);
             return reqmw(req, res, next);
           })
