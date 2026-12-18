@@ -1,0 +1,158 @@
+import { strict as assert } from 'node:assert';
+import { OpenAPIV3, OpenApiRequest } from '../src/framework/types';
+import { RequestValidator } from '../src/middlewares/openapi.request.validator';
+import { ResponseValidator } from '../src/middlewares/openapi.response.validator';
+
+const options = { formats: {}, strict: false };
+const json = 'application/json';
+const versioned = 'application/json; version=2';
+const object = { schema: { type: 'object' as const } };
+const array = {
+  schema: { type: 'array' as const, items: { type: 'integer' as const } },
+};
+
+for (const openapi of ['3.0.3', '3.1.0'] as const) {
+  describe(`validator caches (OpenAPI ${openapi})`, () => {
+    function fixture(content?: OpenAPIV3.RequestBodyObject['content']) {
+      const operation: OpenAPIV3.OperationObject = {
+        requestBody: content && { content, required: false },
+        responses: {
+          200: {
+            description: 'ok',
+            content: { [json]: object, 'application/vnd.list+json': array },
+          },
+          201: { description: 'created', content: { [json]: array } },
+        },
+      };
+      const doc = {
+        openapi,
+        info: { title: 'Cache', summary: 'Cache tests', version: '1' },
+        paths: { '/items': { post: operation } },
+        components: {},
+        webhooks: {},
+      };
+      const request = (type?: string, body?: unknown) =>
+        ({
+          originalUrl: '/items',
+          method: 'POST',
+          params: {},
+          query: {},
+          body,
+          headers: { 'content-type': type },
+          openapi: {
+            expressRoute: '/items',
+            pathParams: {},
+            schema: operation,
+          },
+        }) as OpenApiRequest;
+      const validator = new RequestValidator(doc, options);
+      const validate = (type?: string, body?: unknown) => {
+        const req = request(type, body);
+        let called = false;
+        validator.validate(req, null, () => {
+          called = true;
+        });
+        assert.ok(called);
+        return req.body;
+      };
+      return {
+        doc,
+        operation,
+        request,
+        validate,
+        size: () => validator['middlewareCache'].size,
+      };
+    }
+
+    it('bounds equivalent headers by declaration and isolates exact versions', () => {
+      const { validate, size } = fixture({
+        [json]: object,
+        [versioned]: array,
+      });
+      for (let i = 0; i < 20; i++) validate(`${json}; profile=p${i}`, {});
+      validate(json, {});
+      validate(json + '; charset=UTF-8', {});
+      assert.equal(size(), 1);
+      validate(versioned, [2]);
+      assert.throws(() => validate(versioned, {}), { status: 400 });
+      assert.throws(() => validate(json, [2]), { status: 400 });
+      assert.equal(size(), 2);
+    });
+
+    it('preserves charset aliases, optional bodies and 415s on a warm cache', () => {
+      const { validate, size } = fixture({
+        [json + '; charset=utf-8']: object,
+      });
+      validate(json, {});
+      validate(json + '; charset=UTF-8', {});
+      assert.equal(size(), 1);
+      validate();
+      assert.throws(() => validate('image/png', {}), { status: 415 });
+      assert.equal(size(), 2);
+    });
+
+    it('reuses one handler when no request body is declared', () => {
+      const { validate, size } = fixture();
+      validate();
+      validate(json);
+      validate('text/plain');
+      assert.equal(size(), 1);
+    });
+
+    it('selects exact, equivalent, subtype and global wildcards in order', () => {
+      const { validate, size } = fixture({
+        '*/*': object,
+        'application/*': array,
+        [json]: object,
+      });
+      validate('text/plain', {});
+      validate('application/xml', [1]);
+      validate(json, {});
+      validate(json + '; profile=other', {});
+      assert.throws(() => validate('application/xml', {}), { status: 400 });
+      assert.equal(size(), 3);
+    });
+
+    it('parses nested multipart fields only on multipart requests sharing a wildcard', () => {
+      const { validate, size } = fixture({
+        '*/*': {
+          schema: { type: 'object', properties: { data: object.schema } },
+        },
+      });
+      const multipart = 'multipart/form-data; boundary=';
+      validate(json, { data: {} });
+      for (const boundary of ['one', 'two']) {
+        assert.deepEqual(validate(multipart + boundary, { data: '{}' }), {
+          data: {},
+        });
+        assert.throws(() => validate(json, { data: '{}' }), { status: 400 });
+      }
+      assert.equal(size(), 1);
+    });
+
+    it('shares response validators while selecting status and media type per response', () => {
+      const { doc, request, operation } = fixture();
+      const validator = new ResponseValidator(doc, options);
+      const get = (type?: string) =>
+        validator._getOrBuildValidator(request(type), operation.responses);
+      const validators = get();
+      for (let i = 0; i < 20; i++)
+        assert.equal(get(`${json}; profile=p${i}`), validators);
+      const check = (statusCode: number, accept: string, body: object) =>
+        validator._validate({
+          validators,
+          body,
+          statusCode,
+          path: '/items',
+          accepts: [accept],
+        });
+      check(200, json, {});
+      check(200, 'application/vnd.list+json', [1]);
+      check(201, json, [1]);
+      assert.throws(() => check(201, json, {}), { status: 500 });
+      assert.throws(() => check(200, 'application/vnd.list+json', {}), {
+        status: 500,
+      });
+    });
+  });
+}

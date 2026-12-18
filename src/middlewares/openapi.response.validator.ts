@@ -4,7 +4,6 @@ import mung from '../framework/modded.express.mung';
 import { createResponseAjv } from '../framework/ajv';
 import {
   augmentAjvErrors,
-  ContentType,
   ajvErrorsToValidatorError,
   findResponseContent, useAjvCache,
 } from './util';
@@ -95,17 +94,12 @@ export class ResponseValidator {
   }
 
   // TODO public for test only - fix me
-  // Build validators for each url/method/contenttype tuple
+  // Each operation already contains all response statuses and media types.
   public _getOrBuildValidator(
     req: OpenApiRequest,
     responses: OpenAPIV3.ResponsesObject,
   ): { [key: string]: ValidateFunction } {
-    // get the request content type - used only to build the cache key
-    const contentTypeMeta = ContentType.from(req);
-    const contentType = contentTypeMeta.normalize() ?? 'not_provided';
-
-    const openapi = <OpenApiRequestMetadata>req.openapi;
-    const key = `${req.method}-${openapi.expressRoute}-${contentType}`;
+    const key = `${req.method}-${req.openapi.expressRoute}`;
 
     let validators = this.validatorsCache[key];
     if (!validators) {

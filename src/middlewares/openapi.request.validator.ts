@@ -1,5 +1,5 @@
 import Ajv, { ValidateFunction } from 'ajv';
-import { NextFunction, RequestHandler, Response } from 'express';
+import { NextFunction, Response } from 'express';
 import { createRequestAjv } from '../framework/ajv';
 import {
   BadRequest,
@@ -30,7 +30,11 @@ type SecurityRequirementObject = OpenAPIV3.SecurityRequirementObject;
 type SecuritySchemeObject = OpenAPIV3.SecuritySchemeObject;
 type ApiKeySecurityScheme = OpenAPIV3.ApiKeySecurityScheme;
 export class RequestValidator {
-  private middlewareCache: { [key: string]: RequestHandler } = {};
+  private readonly bodyParsers = new WeakMap<OperationObject, BodySchemaParser>();
+  private readonly middlewareCache = new Map<
+    string,
+    ReturnType<RequestValidator['buildMiddleware']>
+  >();
   private apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
   private ajv: Ajv;
   private ajvBody: Ajv;
@@ -40,7 +44,6 @@ export class RequestValidator {
     apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     options: RequestValidatorOptions = {},
   ) {
-    this.middlewareCache = {};
     this.apiDoc = apiDoc;
     // Examples not needed for validation
     delete this.apiDoc.components?.examples;
@@ -72,17 +75,23 @@ export class RequestValidator {
     const openapi = <OpenApiRequestMetadata>req.openapi;
     const path = openapi.expressRoute;
     const reqSchema = openapi.schema;
-    // cache middleware by combining method, path, and contentType
-    const contentType = ContentType.from(req);
-    const contentTypeKey = contentType.normalize() ?? 'not_provided';
-    // use openapi.expressRoute as path portion of key
-    const key = `${req.method}-${path}-${contentTypeKey}`;
-
-    if (!this.middlewareCache[key]) {
-      const middleware = this.buildMiddleware(path, reqSchema, contentType, key);
-      this.middlewareCache[key] = middleware;
+    let parser = this.bodyParsers.get(reqSchema);
+    if (!parser) {
+      parser = new BodySchemaParser(reqSchema);
+      this.bodyParsers.set(reqSchema, parser);
     }
-    return this.middlewareCache[key](req, res, next);
+
+    // Only declared media types can create cache entries. Match every request
+    // so unsupported types still fail after the cache is warm.
+    const contentType = ContentType.from(req);
+    const { index, schema } = parser.parse(path, contentType);
+    const key = `${index}-${req.method}-${path}`;
+    let middleware = this.middlewareCache.get(key);
+    if (!middleware) {
+      middleware = this.buildMiddleware(path, reqSchema, schema, key);
+      this.middlewareCache.set(key, middleware);
+    }
+    return middleware(req, res, next, contentType);
   }
 
   private warnUnknownQueryParametersKeyword(
@@ -102,14 +111,13 @@ export class RequestValidator {
   private buildMiddleware(
     path: string,
     reqSchema: OperationObject,
-    contentType: ContentType,
-    ajvCacheKey: string
-  ): RequestHandler {
+    body: BodySchema,
+    ajvCacheKey: string,
+  ) {
     const apiDoc = this.apiDoc;
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
     const parameters = schemaParser.parse(path, reqSchema.parameters);
     const securityQueryParam = Security.queryParam(apiDoc, reqSchema);
-    const body = new BodySchemaParser().parse(path, reqSchema, contentType);
     const validator = new Validator(this.apiDoc, parameters, body, {
       general: this.ajv,
       body: this.ajvBody,
@@ -120,7 +128,12 @@ export class RequestValidator {
       this.warnUnknownQueryParametersKeyword(reqSchema)
     );
 
-    return (req: OpenApiRequest, res: Response, next: NextFunction): void => {
+    return (
+      req: OpenApiRequest,
+      res: Response,
+      next: NextFunction,
+      contentType: ContentType,
+    ): void => {
       const openapi = <OpenApiRequestMetadata>req.openapi;
       const pathParams = Object.keys(openapi.pathParams);
       const hasPathParams = pathParams.length > 0;
