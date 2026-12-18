@@ -1,3 +1,19 @@
+## Unreleased
+
+### Route matching
+
+[PR #1290](https://github.com/cdimascio/express-openapi-validator/pull/1290) reuses compiled route patterns across requests. No configuration changes are needed.
+
+In a [local benchmark](benchmark/route-cpu.js) with 20 GET routes, the server used **36% less CPU time per request** than v5.7.1.
+
+| Metric | v5.7.1 | With #1290 |
+| --- | ---: | ---: |
+| Server CPU time per request | 45.7 µs | 29.3 µs |
+| Throughput | 23,900 requests/s | 39,700 requests/s |
+| Client p95 latency | 0.73 ms | 0.45 ms |
+
+These are medians of six runs per version on an Apple M3 Pro with Node.js 24.0.1 and Express 5.2.1. Each run used 10 concurrent local clients, 10,000 warm-up requests and 30,000 measured requests. Traffic was evenly split across 10 static and 10 parameterized paths. The app validated requests and responses against OpenAPI 3.1 and returned small JSON objects from memory. Results will vary with route mix, handler work and I/O.
+
 ##  (2026-12-13)
 
 * v5.7.1 update deps and fix audits (#1288) ([e2a8299](https://github.com/cdimascio/express-openapi-validator/commit/e2a8299)), closes [#1288](https://github.com/cdimascio/express-openapi-validator/issues/1288)
