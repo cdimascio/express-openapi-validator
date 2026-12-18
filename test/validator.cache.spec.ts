@@ -69,7 +69,7 @@ for (const openapi of ['3.0.3', '3.1.0'] as const) {
         [json]: object,
         [versioned]: array,
       });
-      for (let i = 0; i < 20; i++) validate(`${json}; profile=p${i}`, {});
+      for (let i = 0; i < 250; i++) validate(`${json}; profile=p${i}`, {});
       validate(json, {});
       validate(json + '; charset=UTF-8', {});
       assert.equal(size(), 1);
@@ -136,7 +136,7 @@ for (const openapi of ['3.0.3', '3.1.0'] as const) {
       const get = (type?: string) =>
         validator._getOrBuildValidator(request(type), operation.responses);
       const validators = get();
-      for (let i = 0; i < 20; i++)
+      for (let i = 0; i < 250; i++)
         assert.equal(get(`${json}; profile=p${i}`), validators);
       const check = (statusCode: number, accept: string, body: object) =>
         validator._validate({
