@@ -17,6 +17,10 @@ export function applyOpenApiMetadata(
   openApiContext: OpenApiContext,
   responseApiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
 ): OpenApiRequestHandler {
+  // Preserve the loader's route order and keep matchers local to this spec.
+  const routes = Object.entries(openApiContext.expressRouteMap);
+  const matchersByOptions = new Map<string, ReturnType<typeof pathToRegexp>[]>();
+
   return (req: OpenApiRequest, res: Response, next: NextFunction): void => {
     // note base path is empty when path is fully qualified i.e. req.path.startsWith('')
     const path = req.path.startsWith(req.baseUrl)
@@ -71,25 +75,32 @@ export function applyOpenApiMetadata(
     req: OpenApiRequest,
     useRequestUrl: boolean,
   ): OpenApiRequestMetadata {
-    const path = useRequestUrl ? req.url.split('?')[0] : req.originalUrl.split('?')[0];
-    const method = req.method;
-    const routeEntries = Object.entries(openApiContext.expressRouteMap);
-    for (const [expressRoute, methods] of routeEntries) {
-      const routePair = openApiContext.routePair(expressRoute);
-      const openApiRoute = routePair.openApiRoute;
-      const pathKey = openApiRoute.substring((<any>methods).basePath.length);
-      const schema = openApiContext.apiDoc.paths[pathKey][method.toLowerCase()];
-      const _schema = responseApiDoc?.paths[pathKey][method.toLowerCase()];
-      const strict = !!req.app.enabled('strict routing');
-      const sensitive = !!req.app.enabled('case sensitive routing');
-      const pathOpts = {
-        sensitive,
-        strict,
-      };
-      const regexpObj = pathToRegexp(expressRoute, pathOpts);
-      const matchedRoute = regexpObj.regexp.exec(path);
+    const path = (useRequestUrl ? req.url : req.originalUrl).split('?')[0];
+    const strict = !!req.app.enabled('strict routing');
+    const sensitive = !!req.app.enabled('case sensitive routing');
+    const optionsKey = `${strict}-${sensitive}`;
+    let matchers = matchersByOptions.get(optionsKey);
+    if (!matchers) {
+      matchers = [];
+      matchersByOptions.set(optionsKey, matchers);
+    }
+
+    for (let i = 0; i < routes.length; i++) {
+      // Compile only routes reached by the scan, as in the uncached lookup.
+      if (!matchers[i]) {
+        const pathOpts = { sensitive, strict };
+        matchers[i] = pathToRegexp(routes[i][0], pathOpts);
+      }
+      const { regexp, keys } = matchers[i];
+      const matchedRoute = regexp.exec(path);
       if (matchedRoute) {
-        const paramKeys = regexpObj.keys.map((k) => k.name);
+        const [expressRoute, methods] = routes[i];
+        const { openApiRoute } = openApiContext.routePair(expressRoute);
+        const pathKey = openApiRoute.substring((<any>methods).basePath.length);
+        const method = req.method.toLowerCase();
+        const schema = openApiContext.apiDoc.paths[pathKey][method];
+        const _schema = responseApiDoc?.paths[pathKey][method];
+        const paramKeys = keys.map((k) => k.name);
         try {
           const paramsVals = matchedRoute.slice(1).map(decodeURIComponent);
           const pathParams = zipObject(paramKeys, paramsVals);
