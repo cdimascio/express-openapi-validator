@@ -130,6 +130,68 @@ for (const openapi of ['3.0.3', '3.1.0'] as const) {
       assert.equal(size(), 1);
     });
 
+    it('keeps validation errors local to each payload and operation', () => {
+      const { doc, request, operation } = fixture();
+      const validator = new RequestValidator(doc, options);
+      const other = {
+        ...operation,
+        parameters: [{
+          in: 'query' as const,
+          name: 'limit',
+          required: true,
+          schema: { type: 'integer' as const },
+        }],
+      };
+      for (const type of [undefined, json, 'text/plain']) {
+        const req = request(type);
+        req.openapi.schema = other;
+        assert.throws(() => validator.validate(req, null, () => {}), {
+          status: 400,
+          errors: [{
+            path: '/query/limit',
+            message: "must have required property 'limit'",
+            errorCode: 'required.openapi.validation',
+          }],
+        });
+        validator.validate(request(type), null, () => {});
+      }
+      assert.equal(validator['middlewareCache'].size, 2);
+    });
+
+    it('uses the matched request declaration after a method change', () => {
+      const { doc, request, operation } = fixture({ 'application/vnd.item+json': object });
+      const patch = { ...operation, requestBody: { content: { [json]: array } } };
+      const validator = new RequestValidator(doc, options);
+      const postReq = request('application/vnd.item+json', {});
+      postReq.method = 'PATCH';
+      validator.validate(postReq, null, () => {});
+      const patchReq = request(json, [1]);
+      patchReq.method = 'PATCH';
+      patchReq.openapi.schema = patch;
+      validator.validate(patchReq, null, () => {});
+      patchReq.body = {};
+      assert.throws(() => validator.validate(patchReq, null, () => {}), { status: 400 });
+    });
+
+    it('keeps matched responses separate after a downstream method override', () => {
+      const { doc, request, operation } = fixture();
+      const patch = { responses: { 200: operation.responses[201] } };
+      doc.paths['/items']['patch'] = patch;
+      const validator = new ResponseValidator(doc, options);
+      const postReq = request('application/x-www-form-urlencoded');
+      postReq.method = 'PATCH';
+      const patchReq = request(json);
+      patchReq.method = 'PATCH';
+      validator._getOrBuildValidator(postReq, operation.responses);
+      const validators = validator._getOrBuildValidator(patchReq, patch.responses);
+      const check = (body: object) =>
+        validator._validate({
+          validators, body, statusCode: 200, path: '/items', accepts: [json],
+        });
+      check([1]);
+      assert.throws(() => check({}), { status: 500 });
+    });
+
     it('shares response validators while selecting status and media type per response', () => {
       const { doc, request, operation } = fixture();
       const validator = new ResponseValidator(doc, options);

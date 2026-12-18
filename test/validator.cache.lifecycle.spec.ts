@@ -210,7 +210,13 @@ describe('failed compilation', () => {
       [requests['ajv'], requests['ajvBody'], responses['ajvBody']].map(
         (ajv) => ajv['_cache'].size,
       );
+    // removeSchema clears _cache but Ajv also keeps generated code references.
+    const scopes = () =>
+      [requests['ajv'], requests['ajvBody'], responses['ajvBody']].map(
+        (ajv) => ajv['scope'].get().schema.length,
+      );
     const initial = sizes();
+    let afterFirst: number[];
     for (let i = 0; i < 5; i++) {
       assert.throws(
         () => requests.validate(req, null, () => {}),
@@ -221,6 +227,8 @@ describe('failed compilation', () => {
         /prefixItems/,
       );
       assert.deepEqual(sizes(), initial);
+      if (i === 0) afterFirst = scopes();
+      else assert.deepEqual(scopes(), afterFirst);
     }
   });
 });

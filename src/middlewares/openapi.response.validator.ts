@@ -1,6 +1,8 @@
 import { RequestHandler } from 'express';
 import Ajv, { ValidateFunction, Options } from 'ajv';
 import mung from '../framework/modded.express.mung';
+import { routeMatch } from '../framework/openapi.context';
+import { Compilation, compileOnce } from './validator.cache';
 import { compileWrapper, createResponseAjv } from '../framework/ajv';
 import {
   augmentAjvErrors,
@@ -27,9 +29,10 @@ interface ValidateResult {
 export class ResponseValidator {
   private ajvBody: Ajv;
   private spec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
-  private validatorsCache: {
-    [key: string]: { [key: string]: ValidateFunction };
-  } = {};
+  private readonly validatorsCache = new Map<
+    OpenAPIV3.ResponsesObject,
+    Compilation<{ [key: string]: ValidateFunction }>
+  >();
   private eovOptions: ValidateResponseOpts;
   private serial: number;
 
@@ -53,8 +56,8 @@ export class ResponseValidator {
 
   public validate(owned?: WeakSet<OpenApiRequestMetadata>): RequestHandler {
     return mung.json((body, req, res) => {
-      if (req.openapi && (owned ? owned.has(req.openapi) : this.serial === req.openapi.serial)) {
-        const openapi = <OpenApiRequestMetadata>req.openapi;
+      const openapi = owned ? routeMatch(req) : req.openapi;
+      if (openapi && (owned ? owned.has(openapi) : this.serial === openapi.serial)) {
         // instead of openapi.schema, use openapi._responseSchema to get the response copy
         const responses: OpenAPIV3.ResponsesObject = (<any>openapi)
           ._responseSchema?.responses;
@@ -96,17 +99,13 @@ export class ResponseValidator {
   // TODO public for test only - fix me
   // Each operation already contains all response statuses and media types.
   public _getOrBuildValidator(
-    req: OpenApiRequest,
+    _req: OpenApiRequest,
     responses: OpenAPIV3.ResponsesObject,
   ): { [key: string]: ValidateFunction } {
-    const key = `${req.method}-${req.openapi.expressRoute}`;
-
-    let validators = this.validatorsCache[key];
-    if (!validators) {
-      validators = this.buildValidators(responses);
-      this.validatorsCache[key] = validators;
-    }
-    return validators;
+    // Downstream middleware can change req.method before res.json runs.
+    return compileOnce(this.validatorsCache, responses, () =>
+      this.buildValidators(responses),
+    );
   }
 
   // TODO public for test only - fix me

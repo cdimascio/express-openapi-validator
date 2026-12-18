@@ -5,14 +5,13 @@ import {
   UnsupportedMediaType,
 } from '../../framework/types';
 
-interface BodySelection {
-  index: number;
+export interface BodySelection {
   schema: BodySchema;
 }
 
-const noBody: BodySelection = { index: -1, schema: {} };
-
 export class BodySchemaParser {
+  // A missing body still needs the parameter validator for this operation.
+  private readonly noBody: BodySelection = { schema: {} };
   private readonly declarations: Array<
     BodySelection & { type: string; normalized: string }
   >;
@@ -24,8 +23,7 @@ export class BodySchemaParser {
     this.optional = body?.required === false;
     this.declarations =
       body?.content &&
-      Object.entries(body.content).map(([type, media], index) => ({
-        index,
+      Object.entries(body.content).map(([type, media]) => ({
         type,
         normalized: ContentType.fromString(type).normalize(),
         schema: media.schema ?? {},
@@ -33,7 +31,7 @@ export class BodySchemaParser {
   }
 
   public parse(path: string, contentType: ContentType): BodySelection {
-    if (!this.declarations) return noBody;
+    if (!this.declarations) return this.noBody;
 
     const normalized = contentType.normalize();
     const exact = this.declarations.find((d) => d.normalized === normalized);
@@ -57,7 +55,7 @@ export class BodySchemaParser {
     if (any) return any;
 
     const missing = normalized === 'not_provided';
-    if ((normalized === undefined || missing) && this.optional) return noBody;
+    if ((normalized === undefined || missing) && this.optional) return this.noBody;
     throw new UnsupportedMediaType({
       path,
       message: missing

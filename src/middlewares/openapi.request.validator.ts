@@ -1,5 +1,7 @@
 import Ajv, { ValidateFunction } from 'ajv';
 import { NextFunction, Response } from 'express';
+import { routeMatch } from '../framework/openapi.context';
+import { Compilation, compileOnce } from './validator.cache';
 import { compileWrapper, createRequestAjv } from '../framework/ajv';
 import {
   BadRequest,
@@ -13,7 +15,7 @@ import {
   ValidateRequestOpts,
   ValidationSchema,
 } from '../framework/types';
-import { BodySchemaParser } from './parsers/body.parse';
+import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
@@ -31,8 +33,8 @@ type ApiKeySecurityScheme = OpenAPIV3.ApiKeySecurityScheme;
 export class RequestValidator {
   private readonly bodyParsers = new WeakMap<OperationObject, BodySchemaParser>();
   private readonly middlewareCache = new Map<
-    string,
-    ReturnType<RequestValidator['buildMiddleware']>
+    BodySelection,
+    Compilation<ReturnType<RequestValidator['buildMiddleware']>>
   >();
   private apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
   private ajv: Ajv;
@@ -74,7 +76,7 @@ export class RequestValidator {
       return next();
     }
 
-    const openapi = <OpenApiRequestMetadata>req.openapi;
+    const openapi = routeMatch(req) ?? req.openapi;
     const path = openapi.expressRoute;
     const reqSchema = openapi.schema;
     let parser = this.bodyParsers.get(reqSchema);
@@ -86,13 +88,10 @@ export class RequestValidator {
     // Only declared media types can create cache entries. Match every request
     // so unsupported types still fail after the cache is warm.
     const contentType = ContentType.from(req);
-    const { index, schema } = parser.parse(path, contentType);
-    const key = `${index}-${req.method}-${path}`;
-    let middleware = this.middlewareCache.get(key);
-    if (!middleware) {
-      middleware = this.buildMiddleware(path, reqSchema, schema);
-      this.middlewareCache.set(key, middleware);
-    }
+    const key = parser.parse(path, contentType);
+    const middleware = compileOnce(this.middlewareCache, key, () =>
+      this.buildMiddleware(path, reqSchema, key.schema),
+    );
     return middleware(req, res, next, contentType);
   }
 

@@ -1,5 +1,13 @@
-import { OpenAPIV3, OpenApiRequestMetadata } from './types';
+import { OpenAPIV3, OpenApiRequest, OpenApiRequestMetadata } from './types';
 import { Spec, RouteMetadata } from './openapi.spec.loader';
+
+// Installed copies must agree on the last match, even if their serials collide.
+// Keep it separate from public metadata that application hooks can copy.
+const matchKey = Symbol.for('express-openapi-validator.routeMatch');
+
+export function routeMatch(req: OpenApiRequest): OpenApiRequestMetadata {
+  return req[matchKey];
+}
 
 export interface RoutePair {
   expressRoute: string;
@@ -32,6 +40,11 @@ export class OpenApiContext {
     this.buildRouteMaps(spec.routes);
     this.useRequestUrl = useRequestUrl;
     this.serial = spec.serial;
+  }
+
+  public recordMatch(req: OpenApiRequest, match: OpenApiRequestMetadata) {
+    req[matchKey] = match;
+    this.requestMetadata.add(match);
   }
 
   public isManagedRoute(path: string): boolean {

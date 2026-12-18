@@ -50,7 +50,7 @@ export function applyOpenApiMetadata(
         schema: schema,
         serial: openApiContext.serial,
       };
-      openApiContext.requestMetadata.add(req.openapi);
+      openApiContext.recordMatch(req, matched);
       req.params = pathParams;
       if (responseApiDoc) {
         // add the response schema if validating responses

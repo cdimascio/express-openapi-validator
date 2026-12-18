@@ -1,7 +1,7 @@
 import * as express from 'express';
 import * as request from 'supertest';
 import { middleware } from '../src';
-import { OpenAPIV3 } from '../src/framework/types';
+import { OpenAPIV3, OpenApiRequest } from '../src/framework/types';
 
 const json = 'application/json';
 const vendor = 'application/vnd.app+json';
@@ -90,6 +90,31 @@ describe('validator cache isolation', () => {
         .post('/v1/items')
         .send([])
         .expect(400, /must be object/);
+    });
+  }
+
+  for (const deep of [false, true]) {
+    it(`validates copied metadata (deep: ${deep})`, async () => {
+      const app = express();
+      app.use(express.json());
+      const stack = middleware({
+        apiSpec: spec(json, required),
+        validateResponses: true,
+      });
+      const copy: express.RequestHandler = (req: OpenApiRequest, _res, next) => {
+        req.openapi = deep
+          ? JSON.parse(JSON.stringify(req.openapi))
+          : { ...req.openapi };
+        next();
+      };
+      // Simulate an application hook between route matching and validation.
+      const index = stack.findIndex((handler) => handler.name === 'requestMiddleware');
+      app.use(stack.slice(0, index), copy, stack.slice(index));
+      const client = routes(app);
+      await client.post('/items').send({}).expect(400, /required property 'x'/);
+      await client.post('/items').send({ x: 'ok' }).expect(204);
+      await client.get('/items').expect(500, /required property 'x'/);
+      await client.get('/items').set('x-valid', '1').expect(200);
     });
   }
 

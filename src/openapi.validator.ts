@@ -3,7 +3,7 @@ import ono from 'ono';
 import * as express from 'express';
 import * as middlewares from './middlewares';
 import { Application, Response, NextFunction, Router } from 'express';
-import { OpenApiContext } from './framework/openapi.context';
+import { OpenApiContext, routeMatch } from './framework/openapi.context';
 import { Spec } from './framework/openapi.spec.loader';
 import {
   NormalizedOpenApiValidatorOpts,
@@ -196,7 +196,7 @@ export class OpenApiValidator {
         return pContext
           .then(({ context: { apiDoc, requestMetadata } }) => {
             // An ignored route can still carry metadata from a mounted validator.
-            if (!requestMetadata.has(req.openapi)) return next();
+            if (!requestMetadata.has(routeMatch(req))) return next();
             reqmw = reqmw || self.requestValidationMiddleware(apiDoc);
             return reqmw(req, res, next);
           })
@@ -210,7 +210,7 @@ export class OpenApiValidator {
       middlewares.push(function responseMiddleware(req, res, next) {
         return pContext
           .then(({ responseApiDoc, context }) => {
-            if (!context.requestMetadata.has(req.openapi)) return next();
+            if (!context.requestMetadata.has(routeMatch(req))) return next();
             resmw = resmw || self.responseValidationMiddleware(responseApiDoc, context);
             return resmw(req, res, next);
           })
