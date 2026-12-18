@@ -1,6 +1,6 @@
 import Ajv, { ValidateFunction } from 'ajv';
 import { NextFunction, Response } from 'express';
-import { createRequestAjv } from '../framework/ajv';
+import { compileWrapper, createRequestAjv } from '../framework/ajv';
 import {
   BadRequest,
   BodySchema,
@@ -56,6 +56,9 @@ export class RequestValidator {
       // but also coerces 'array' types
       !options.coerceTypes ? { ...options, coerceTypes: true } : options,
     );
+    // Give local parameter pointers a stable document root before the first
+    // operation is compiled, including refs into nested component properties.
+    this.ajv.addSchema({ paths: apiDoc.paths, components: apiDoc.components }, '');
     this.ajvBody = createRequestAjv(apiDoc, options);
   }
 
@@ -327,8 +330,8 @@ class Validator {
     };
     // The middleware cache owns these validators. Registering string keys
     // with Ajv would share a namespace with user-defined schema IDs.
-    this.validatorGeneral = ajv.general.compile(this.schemaGeneral);
-    this.validatorBody = ajv.body.compile(this.schemaBody);
+    this.validatorGeneral = compileWrapper(ajv.general, this.schemaGeneral);
+    this.validatorBody = compileWrapper(ajv.body, this.schemaBody);
   }
 
   private _schemaGeneral(parameters: ParametersSchema): object {

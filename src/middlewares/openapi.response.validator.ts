@@ -1,7 +1,7 @@
 import { RequestHandler } from 'express';
 import Ajv, { ValidateFunction, Options } from 'ajv';
 import mung from '../framework/modded.express.mung';
-import { createResponseAjv } from '../framework/ajv';
+import { compileWrapper, createResponseAjv } from '../framework/ajv';
 import {
   augmentAjvErrors,
   ajvErrorsToValidatorError,
@@ -51,9 +51,9 @@ export class ResponseValidator {
     };
   }
 
-  public validate(): RequestHandler {
+  public validate(owned?: WeakSet<OpenApiRequestMetadata>): RequestHandler {
     return mung.json((body, req, res) => {
-      if (req.openapi && this.serial == req.openapi.serial) {
+      if (req.openapi && (owned ? owned.has(req.openapi) : this.serial === req.openapi.serial)) {
         const openapi = <OpenApiRequestMetadata>req.openapi;
         // instead of openapi.schema, use openapi._responseSchema to get the response copy
         const responses: OpenAPIV3.ResponsesObject = (<any>openapi)
@@ -289,7 +289,7 @@ export class ResponseValidator {
         const schema = contentTypeSchemas[contentType];
         schema.paths = this.spec.paths; // add paths for resolution with multi-file
         schema.components = this.spec.components; // add components for resolution w/ multi-file
-        const validator = this.ajvBody.compile(schema);
+        const validator = compileWrapper(this.ajvBody, schema);
         validators[code] = {
           ...validators[code],
           [contentType]: validator,

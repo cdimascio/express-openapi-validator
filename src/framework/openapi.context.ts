@@ -1,4 +1,4 @@
-import { OpenAPIV3 } from './types';
+import { OpenAPIV3, OpenApiRequestMetadata } from './types';
 import { Spec, RouteMetadata } from './openapi.spec.loader';
 
 export interface RoutePair {
@@ -13,6 +13,8 @@ export class OpenApiContext {
   public readonly ignoreUndocumented: boolean;
   public readonly useRequestUrl: boolean;
   public readonly serial: number;
+  // Serial numbers can repeat across separately installed copies of the library.
+  public readonly requestMetadata = new WeakSet<OpenApiRequestMetadata>();
   private readonly basePaths: string[];
   private readonly ignorePaths: RegExp | Function;
 

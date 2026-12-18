@@ -8,6 +8,16 @@ import { AjvInstance, OpenAPIV3, Options, SerDes } from '../types';
 import * as traverse from 'json-schema-traverse';
 import { factoryAjv } from './factory';
 
+// The middleware retains the compiled functions. Drop each temporary schema
+// even when compilation fails partway through a request or response table.
+export function compileWrapper(ajv: AjvInstance, schema: object) {
+  try {
+    return ajv.compile(schema);
+  } finally {
+    ajv.removeSchema(schema);
+  }
+}
+
 interface SerDesSchema extends Partial<SerDes> {
   kind?: 'req' | 'res';
 }
@@ -35,6 +45,8 @@ function createAjv(
 
   const ajv = factoryAjv(openApiSpec.openapi, {
     ...ajvOptions,
+    // Anonymous operation wrappers must never replace the local reference root.
+    addUsedSchema: false,
     formats
   })
 

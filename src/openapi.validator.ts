@@ -194,9 +194,9 @@ export class OpenApiValidator {
       let reqmw;
       middlewares.push(function requestMiddleware(req, res, next) {
         return pContext
-          .then(({ context: { apiDoc, serial } }) => {
+          .then(({ context: { apiDoc, requestMetadata } }) => {
             // An ignored route can still carry metadata from a mounted validator.
-            if (req.openapi?.serial !== serial) return next();
+            if (!requestMetadata.has(req.openapi)) return next();
             reqmw = reqmw || self.requestValidationMiddleware(apiDoc);
             return reqmw(req, res, next);
           })
@@ -209,8 +209,9 @@ export class OpenApiValidator {
       let resmw;
       middlewares.push(function responseMiddleware(req, res, next) {
         return pContext
-          .then(({ responseApiDoc, context: { serial } }) => {
-            resmw = resmw || self.responseValidationMiddleware(responseApiDoc, serial);
+          .then(({ responseApiDoc, context }) => {
+            if (!context.requestMetadata.has(req.openapi)) return next();
+            resmw = resmw || self.responseValidationMiddleware(responseApiDoc, context);
             return resmw(req, res, next);
           })
           .catch(next);
@@ -293,14 +294,14 @@ export class OpenApiValidator {
     return (req, res, next) => requestValidator.validate(req, res, next);
   }
 
-  private responseValidationMiddleware(apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1, serial: number) {
+  private responseValidationMiddleware(apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1, context: OpenApiContext) {
     return new middlewares.ResponseValidator(
       apiDoc,
       this.ajvOpts.response,
       // This has already been converted from boolean if required
       this.options.validateResponses as ValidateResponseOpts,
-      serial
-    ).validate();
+      context.serial,
+    ).validate(context.requestMetadata);
   }
 
   async installOperationHandlers(baseUrl: string, context: OpenApiContext): Promise<Router> {
