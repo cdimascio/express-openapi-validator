@@ -1,5 +1,94 @@
 import Ajv from 'ajv';
+import { isDeepStrictEqual } from 'util';
 import { OpenAPIV3 } from '../../framework/types';
+
+/**
+ * Returns the one default that a schema's `allOf` members agree on, or
+ * undefined. Ajv applies only a `default` written on the parameter schema
+ * itself, so a default inside `allOf` is otherwise lost (#1065). A schema
+ * with its own `default` wins over its members. When members disagree, or a
+ * `$ref` cannot be resolved, no default is inferred, and an explicit
+ * `default` on the parameter schema resolves it.
+ */
+export function allOfDefault(
+  schema: object,
+  resolveRef: (ref: string) => unknown,
+): unknown {
+  const defaults: unknown[] = [];
+  let unresolved = false;
+  const visitedRefs = new Set<string>();
+  const visitedSchemas = new Set<object>();
+
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== 'object') {
+      return;
+    }
+    if (visitedSchemas.has(node)) {
+      return;
+    }
+    visitedSchemas.add(node);
+
+    const current = node as Record<string, unknown>;
+    if (current.default !== undefined) {
+      defaults.push(current.default);
+      return;
+    }
+
+    // In OpenAPI 3.1 a `$ref` can sit next to `allOf`, so a repeated `$ref`
+    // skips only the reference, not the siblings.
+    if (typeof current.$ref === 'string' && !visitedRefs.has(current.$ref)) {
+      visitedRefs.add(current.$ref);
+      const target = resolveRef(current.$ref);
+      if (target === undefined) {
+        unresolved = true;
+        return;
+      }
+      visit(target);
+    }
+
+    if (Array.isArray(current.allOf)) {
+      current.allOf.forEach(visit);
+    }
+  };
+
+  visit(schema);
+
+  if (unresolved || defaults.length === 0) {
+    return undefined;
+  }
+  const first = defaults[0];
+  return defaults.every((value) => isDeepStrictEqual(value, first))
+    ? first
+    : undefined;
+}
+
+/**
+ * Resolves a local `$ref` such as `#/components/parameters/P/schema` against
+ * the document, or returns undefined. Ajv registers only `components.schemas`
+ * under their own keys, and `getSchema` compiles the schema it returns, which
+ * throws for a `$ref` outside `components.schemas`.
+ */
+export function resolveLocalRef(doc: object, ref: string): unknown {
+  if (!ref.startsWith('#/')) return undefined;
+  let node: unknown = doc;
+  for (const token of ref.slice(2).split('/')) {
+    let key: string;
+    try {
+      key = decodeURIComponent(token).replace(/~1/g, '/').replace(/~0/g, '~');
+    } catch {
+      return undefined;
+    }
+    if (
+      node === null ||
+      typeof node !== 'object' ||
+      !Object.prototype.hasOwnProperty.call(node, key)
+    ) {
+      return undefined;
+    }
+    node = (node as Record<string, unknown>)[key];
+  }
+  return node;
+}
 
 export function dereferenceParameter(
   apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
