@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert';
 import * as express from 'express';
 import * as request from 'supertest';
+import { OpenApiSpecLoader } from '../src/framework/openapi.spec.loader';
+import { OpenApiValidator } from '../src/openapi.validator';
 import { middleware } from '../src';
 import { RequestValidator } from '../src/middlewares/openapi.request.validator';
 import { OpenApiRequest, OpenAPIV3 } from '../src/framework/types';
@@ -154,15 +156,18 @@ describe('validator cache compatibility', () => {
     };
   }
 
-  for (const equal of [true, false]) {
-    it(`honors a later legacy response match (equal serials: ${equal})`, async () => {
-      const app = express();
-      app.use(middleware({ apiSpec: contract('a'), validateResponses: true }));
-      // 5.7.2 replaces public metadata and installs a serial-only send hook.
-      const doc = contract('b');
-      const schema = doc.paths['/items'].get;
-      app.use((req: OpenApiRequest, res, next) => {
-        const serial = req.openapi.serial + (equal ? 0 : 1);
+  // Model 5.7.2 with fresh public metadata and a serial-only response hook.
+  function legacy(key: string, serial: number): express.RequestHandler[] {
+    const doc = contract(key);
+    const schema = doc.paths['/items'].get;
+    const validator = new ResponseValidator(
+      doc,
+      { formats: {}, strict: false },
+      {},
+      serial,
+    );
+    return [
+      (req: OpenApiRequest, _res, next) => {
         req.openapi = {
           openApiRoute: '/items',
           expressRoute: '/items',
@@ -171,25 +176,45 @@ describe('validator cache compatibility', () => {
           schema,
           _responseSchema: schema,
         } as OpenApiRequest['openapi'];
-        new ResponseValidator(
-          doc,
-          { formats: {}, strict: false },
-          {},
-          serial,
-        ).validate()(req, res, next);
+        next();
+      },
+      validator.validate(),
+    ];
+  }
+
+  function current(key: string) {
+    const apiSpec = contract(key);
+    const spec = new OpenApiSpecLoader({
+      apiDoc: apiSpec,
+      validateApiSpec: true,
+    })
+      .load()
+      .then((spec) => ({ ...spec, serial: 1 }));
+    return new OpenApiValidator({
+      apiSpec,
+      validateResponses: true,
+    }).installMiddleware(spec);
+  }
+
+  for (const first of [true, false]) {
+    for (const serial of [1, 2]) {
+      it(`honors the last match (legacy first: ${first}, legacy serial: ${serial})`, async () => {
+        const app = express();
+        app.use(first ? legacy('a', serial) : current('a'));
+        app.use(first ? current('b') : legacy('b', serial));
+        app.get('/items', (req, res) => {
+          res.json({ data: req.get('bad') ? {} : { b: true } });
+        });
+        app.use(errors);
+        await request(app)
+          .get('/items')
+          .expect(200, { data: { b: true } });
+        await request(app)
+          .get('/items')
+          .set('bad', '1')
+          .expect(500, /required property 'b'/);
       });
-      app.get('/items', (req, res) => {
-        res.json({ data: req.get('bad') ? {} : { b: true } });
-      });
-      app.use(errors);
-      await request(app)
-        .get('/items')
-        .expect(200, { data: { b: true } });
-      await request(app)
-        .get('/items')
-        .set('bad', '1')
-        .expect(500, /required property 'b'/);
-    });
+    }
   }
 
   for (const options of [

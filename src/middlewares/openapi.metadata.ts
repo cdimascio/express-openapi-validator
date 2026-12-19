@@ -43,12 +43,20 @@ export function applyOpenApiMetadata(
           },
         });
       }
+      // 5.7.2 send hooks compare only the public serial. Once a legacy
+      // response hook is stacked, keep subsequent matches outside its
+      // positive serial range, even if more validators match later.
+      const previous = req.openapi;
+      const legacyHook =
+        previous &&
+        (previous.serial < 0 ||
+          (previous['_responseSchema'] && !previous['_eovResponseMatch']));
       req.openapi = {
         expressRoute: expressRoute,
         openApiRoute: openApiRoute,
         pathParams: pathParams,
         schema: schema,
-        serial: openApiContext.serial,
+        serial: legacyHook ? -openApiContext.serial : openApiContext.serial,
       };
       openApiContext.recordMatch(req, matched);
       req.params = pathParams;
