@@ -1,130 +1,100 @@
+import * as express from 'express';
+import * as request from 'supertest';
 import { expect } from 'chai';
-import { describe, it } from 'mocha';
-import { RequestParameterMutator } from '../src/middlewares/parsers/req.parameter.mutator';
-import Ajv from 'ajv';
-import { OpenAPIV3 } from '../src/framework/types';
+import { middleware } from '../src';
 
-type DocumentV3 = OpenAPIV3.DocumentV3;
-
-describe('RequestParameterMutator - handleBracketNotationQueryFields', () => {
-  const ajv = new Ajv();
-  const mockApiDoc: DocumentV3 = {
-    openapi: '3.0.0',
-    info: { title: 'Test', version: '1.0.0' },
-    paths: {}
-  };
-
-  const createMockRequest = (query: any) => ({
-    query,
-    _openapi: {
-      schema: {
-        parameters: [
-          // This simulates the parameters defined in the OpenAPI spec
-          { name: 'filter[name]', in: 'query', schema: { type: 'string' } },
-          { name: 'user', in: 'query', schema: { type: 'object' } }
-        ]
-      }
-    }
-  });
-
-  const testValidationSchema = {
-    body: {},
-    query: {
+describe('Query parameters with bracket notation (#1115)', () => {
+  const app = express();
+  const nestedQuery = {
+    in: 'query',
+    style: 'deepObject',
+    schema: {
       type: 'object',
       properties: {
-        'filter[name]': { type: 'string' },
-        'user': { type: 'object' },
-        'user[name]': { type: 'string' },
-        'user[age]': { type: 'string' },
-        'simple': { type: 'string' },
-        'another': { type: 'string' }
+        name: { type: 'string' },
+        age: { type: 'integer' },
       },
-      additionalProperties: true
     },
-    headers: {},
-    params: {},
-    cookies: {}
-  };
+  } as const;
 
-  it('should preserve literal bracket notation when defined in the spec', () => {
-    // Arrange
-    const req = createMockRequest({
+  app.set('env', 'test');
+  // Use the Express 5 default on both Express 4 and 5.
+  app.set('query parser', 'simple');
+  app.use(
+    middleware({
+      apiSpec: {
+        openapi: '3.0.0',
+        info: { title: 'Test', version: '1.0.0' },
+        paths: {
+          '/test': {
+            get: {
+              parameters: [
+                {
+                  name: 'filter[name]',
+                  in: 'query',
+                  schema: { type: 'string' },
+                },
+                { name: 'user', ...nestedQuery },
+                { name: 'simple', in: 'query', schema: { type: 'string' } },
+              ],
+              responses: { 200: { description: 'OK' } },
+            },
+          },
+          '/nested': {
+            get: {
+              parameters: [{ name: 'filter', ...nestedQuery }],
+              responses: { 200: { description: 'OK' } },
+            },
+          },
+        },
+      },
+    }),
+  );
+  app.get(['/test', '/nested'], (req, res) => {
+    res.json(req.query);
+  });
+
+  it('preserves a literal bracketed name declared in the spec', async () => {
+    const res = await request(app).get('/test?filter[name]=test').expect(200);
+    expect(res.body).to.have.property('filter[name]', 'test');
+    expect(res.body).not.to.have.property('filter');
+  });
+
+  it('parses undeclared bracketed keys as nested fields', async () => {
+    const res = await request(app)
+      .get('/test?user[name]=John&user[age]=30')
+      .expect(200);
+    expect(res.body).to.deep.equal({ user: { name: 'John', age: 30 } });
+  });
+
+  it('interprets the same key according to each operation', async () => {
+    const literal = await request(app)
+      .get('/test?filter[name]=John')
+      .expect(200);
+    expect(literal.body).to.have.property('filter[name]', 'John');
+
+    const nested = await request(app)
+      .get('/nested?filter[name]=John')
+      .expect(200);
+    expect(nested.body).to.deep.equal({ filter: { name: 'John' } });
+  });
+
+  it('handles literal and nested fields in the same request', async () => {
+    const res = await request(app)
+      .get('/test?filter%5Bname%5D=test&user[age]=30')
+      .expect(200);
+    expect(res.body).to.deep.equal({
       'filter[name]': 'test',
-      _openapi: { schema: { parameters: [{ name: 'filter[name]', in: 'query' }] } }
+      user: { age: 30 },
     });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
-
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
-
-    // Assert
-    expect(result).to.have.property('filter[name]', 'test');
-    expect(result).to.not.have.property('filter');
   });
 
-  it('should parse bracket notation as nested object when not defined in spec', () => {
-    // Arrange
-    const req = createMockRequest({
-      'user[name]': 'John',
-      'user[age]': '30',
-      _openapi: { schema: { parameters: [{ name: 'user', in: 'query', schema: { type: 'object' } }] } }
-    });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
-
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
-
-    // Assert
-    expect(result).to.have.property('user');
-    expect(result.user).to.deep.equal({ name: 'John', age: '30' });
-    expect(result).to.not.have.property('user[name]');
-    expect(result).to.not.have.property('user[age]');
+  it('leaves names without brackets unchanged', async () => {
+    const res = await request(app).get('/test?simple=value').expect(200);
+    expect(res.body).to.have.property('simple', 'value');
   });
 
-  it('should handle mixed literal and nested bracket notation', () => {
-    // Arrange
-    const req = createMockRequest({
-      'filter[name]': 'test',
-      'user[age]': '30',
-      _openapi: { 
-        schema: { 
-          parameters: [
-            { name: 'filter[name]', in: 'query', schema: { type: 'string' } },
-            { name: 'user', in: 'query', schema: { type: 'object' } }
-          ] 
-        } 
-      }
-    });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
-
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
-
-    // Assert
-    expect(result).to.have.property('filter[name]', 'test');
-    expect(result).to.have.property('user');
-    expect(result.user).to.deep.equal({ age: '30' });
-    expect(result).to.not.have.property('filter');
-    expect(result).to.not.have.property('user[age]');
-  });
-
-  it('should not modify parameters without brackets', () => {
-    // Arrange
-    const req = createMockRequest({
-      simple: 'value',
-      another: 'test',
-      _openapi: { schema: { parameters: [] } }
-    });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
-    testValidationSchema
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
-
-    // Assert
-    expect(result).to.deep.equal({
-      simple: 'value',
-      another: 'test',
-      _openapi: { schema: { parameters: [] } }
-    });
+  it('still rejects unknown fields under the same prefix', async () => {
+    await request(app).get('/test?filter[other]=test').expect(400);
   });
 });
