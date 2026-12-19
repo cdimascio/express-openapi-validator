@@ -28,8 +28,31 @@ export class ContentType {
       this.isWildCard = RegExp(/^[a-z]+\/\*$/).test(contentType);
     }
   }
+  private static readonly json = ContentType.fixed('application/json');
+  private static readonly jsonUtf8 = ContentType.fixed(
+    'application/json; charset=utf-8',
+  );
+  private normalized?: string;
+
+  // Precompute only these fixed headers. Never retain arbitrary request values.
+  private static fixed(header: string): ContentType {
+    const type = new ContentType(header);
+    type.normalized = type.normalize();
+    Object.freeze(type.parameters);
+    Object.freeze(type);
+    return type;
+  }
+
   public static from(req: Request): ContentType {
-    return new ContentType(req.headers['content-type']);
+    const header = req.headers['content-type'];
+    if (header === 'application/json') return ContentType.json;
+    if (
+      header === 'application/json; charset=utf-8' ||
+      header === 'application/json; charset=UTF-8' ||
+      header === 'application/json;charset=utf-8' ||
+      header === 'application/json;charset=UTF-8'
+    ) return ContentType.jsonUtf8;
+    return new ContentType(header);
   }
 
   public static fromString(type: string): ContentType {
@@ -49,7 +72,9 @@ export class ContentType {
     return types;
   }
 
-  public normalize(excludeParams: string[] = ['boundary']): string {
+  public normalize(excludeParams?: string[]): string {
+    if (!excludeParams && this.normalized) return this.normalized;
+    excludeParams ??= ['boundary'];
     let parameters = '';
     Object.keys(this.parameters)
       .sort()

@@ -113,6 +113,63 @@ for (const openapi of ['3.0.3', '3.1.0'] as const) {
       assert.equal(size(), 3);
     });
 
+    it('uses an explicit UTF-8 schema before the generic JSON fallback', () => {
+      const utf8 = json + '; charset=utf-8';
+      for (const first of [true, false]) {
+        const { validate, size } = fixture(
+          first
+            ? { [utf8]: array, [json]: object }
+            : { [json]: object, [utf8]: array },
+        );
+        validate(json, {});
+        for (const header of [
+          utf8,
+          json + ';charset=UTF-8',
+          'Application/JSON; Charset=utf-8',
+        ]) {
+          validate(header, [1]);
+          assert.throws(() => validate(header, {}), { status: 400 });
+        }
+        validate(json + '; charset=iso-8859-1', {});
+        validate(json + '; charset=utf-8; profile=other', {});
+        assert.equal(size(), 2);
+      }
+    });
+
+    it('respects declaration order when two equivalent media types match', () => {
+      const utf8 = versioned + '; charset=utf-8';
+      for (const first of [true, false]) {
+        const { validate } = fixture(
+          first
+            ? { [utf8]: array, [json]: object }
+            : { [json]: object, [utf8]: array },
+        );
+        validate(versioned, first ? [1] : {});
+        assert.throws(() => validate(versioned, first ? {} : [1]), {
+          status: 400,
+        });
+        validate(utf8, [1]);
+        validate(json, {});
+      }
+    });
+
+    it('keeps the first normalized match and checks wildcard boundaries', () => {
+      const { validate } = fixture({
+        '*/*': object,
+        'application/*': array,
+        'APPLICATION/JSON': object,
+        [json]: array,
+      });
+      validate(json, {});
+      validate(json + '; profile=p', {});
+      validate('application/xml; profile=p', [1]);
+      validate('applicationx/xml', {});
+      validate('application/', {});
+      assert.throws(() => validate('application/xml; profile=p', {}), {
+        status: 400,
+      });
+    });
+
     it('parses nested multipart fields only on multipart requests sharing a wildcard', () => {
       const { validate, size } = fixture({
         '*/*': {
