@@ -176,6 +176,18 @@ export interface OpenApiValidatorOpts {
   };
   operationHandlers?: false | string | OperationHandlerOptions;
   validateFormats?: boolean | 'fast' | 'full';
+  /**
+   * An integer from 0 to `Number.MAX_SAFE_INTEGER` passed to Ajv's
+   * `multipleOfPrecision` (https://ajv.js.org/options.html#multipleofprecision).
+   * Ajv then accepts a value when `value / multipleOf` is within
+   * `1e-<precision>` of an integer, so `2.34` passes `multipleOf: 0.01`. A
+   * value that is off by less than that tolerance also passes. Omitted or 0
+   * keeps the exact check. A high precision can fall below floating point
+   * error: with `multipleOf: 0.01`, `1234.56` fails again from 11 and `2.34`
+   * from 14. With any precision above 0, a quotient that overflows to
+   * `Infinity`, such as `1e308 / 0.03`, passes.
+   */
+  multipleOfPrecision?: number;
 }
 
 export interface NormalizedOpenApiValidatorOpts extends OpenApiValidatorOpts {

@@ -377,6 +377,18 @@ export class OpenApiValidator {
         `"validateFormats" as a string is deprecated. Set to a boolean and use "ajvFormats"`,
       );
     }
+
+    if (
+      options.multipleOfPrecision != null &&
+      !(
+        Number.isSafeInteger(options.multipleOfPrecision) &&
+        options.multipleOfPrecision >= 0
+      )
+    ) {
+      throw ono(
+        'multipleOfPrecision must be an integer from 0 to Number.MAX_SAFE_INTEGER',
+      );
+    }
   }
 
   private normalizeOptions(

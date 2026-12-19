@@ -1,0 +1,99 @@
+openapi: 3.0.3
+info:
+  title: multipleOf precision (#1105)
+  version: 1.0.0
+servers:
+  - url: /v1
+paths:
+  /items:
+    post:
+      parameters:
+        - name: step
+          in: query
+          schema:
+            type: number
+            multipleOf: 0.1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Item'
+      responses:
+        '200':
+          description: echoes the item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+  /items/echo:
+    get:
+      parameters:
+        - name: price
+          in: query
+          required: true
+          schema:
+            type: number
+      responses:
+        '200':
+          description: returns an item with the given price
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+  /orders:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Order'
+      responses:
+        '200':
+          description: echoes the order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+components:
+  schemas:
+    Order:
+      oneOf:
+        - $ref: '#/components/schemas/CardOrder'
+        - $ref: '#/components/schemas/CashOrder'
+      discriminator:
+        propertyName: kind
+        mapping:
+          card: '#/components/schemas/CardOrder'
+          cash: '#/components/schemas/CashOrder'
+    CardOrder:
+      type: object
+      required: [kind, price]
+      properties:
+        kind:
+          type: string
+          enum: [card]
+        price:
+          type: number
+          multipleOf: 0.01
+    CashOrder:
+      type: object
+      required: [kind, price]
+      properties:
+        kind:
+          type: string
+          enum: [cash]
+        price:
+          type: number
+          multipleOf: 0.05
+    Item:
+      type: object
+      required: [price]
+      properties:
+        price:
+          type: number
+          multipleOf: 0.01
+        quantity:
+          type: integer
+          multipleOf: 5
