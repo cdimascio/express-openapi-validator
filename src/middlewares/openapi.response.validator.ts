@@ -57,8 +57,9 @@ export class ResponseValidator {
   public validate(owned?: WeakSet<OpenApiRequestMetadata>): RequestHandler {
     return mung.json((body, req, res) => {
       const openapi = owned ? routeMatch(req) : req.openapi;
-      if (owned && !req.openapi?._eovResponseMatch) return body;
-      if (openapi && (owned ? owned.has(openapi) : this.serial === openapi.serial)) {
+      // A later legacy match replaces only the public metadata.
+      if (req.openapi?.serial !== this.serial) return body;
+      if (openapi && (!owned || owned.has(openapi))) {
         // instead of openapi.schema, use openapi._responseSchema to get the response copy
         const responses: OpenAPIV3.ResponsesObject = (<any>openapi)
           ._responseSchema?.responses;

@@ -39,7 +39,10 @@ export class OpenApiContext {
     this.ignoreUndocumented = ignoreUndocumented;
     this.buildRouteMaps(spec.routes);
     this.useRequestUrl = useRequestUrl;
-    this.serial = spec.serial;
+    // 5.7.2 installs serial-only response hooks even on ignored routes.
+    // Keep public matches outside its positive range. Current installations
+    // can still share a serial, so ownership also requires the saved match.
+    this.serial = -spec.serial;
   }
 
   public recordMatch(req: OpenApiRequest, match: OpenApiRequestMetadata) {

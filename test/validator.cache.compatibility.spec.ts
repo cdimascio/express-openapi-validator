@@ -217,6 +217,28 @@ describe('validator cache compatibility', () => {
     }
   }
 
+  for (const first of [true, false]) {
+    it(`ignores a legacy hook installed without a match (legacy first: ${first})`, async () => {
+      const app = express();
+      // An ignored 5.7.2 spec still installs its serial-only JSON hook.
+      const [, hook] = legacy('a', 1);
+      if (first) app.use(hook);
+      app.use(current('b'));
+      if (!first) app.use(hook);
+      app.get('/items', (req, res) => {
+        res.json({ data: req.get('bad') ? {} : { b: true } });
+      });
+      app.use(errors);
+      await request(app)
+        .get('/items')
+        .expect(200, { data: { b: true } });
+      await request(app)
+        .get('/items')
+        .set('bad', '1')
+        .expect(500, /required property 'b'/);
+    });
+  }
+
   for (const options of [
     { ignorePaths: /other/ },
     { ignoreUndocumented: true },
