@@ -260,4 +260,50 @@ describe('referenced parameter validation', () => {
     await api.get('/items?q=3').expect(200, { q: 3 });
     await api.get('/items?q=1').expect(400, /must be >= 2/);
   });
+  it('coerces items supplied by a referenced sibling schema', async () => {
+    const api = client(
+      '3.1.0',
+      { items: { $ref: '#/components/schemas/I' } },
+      { Q: { type: 'array' }, I: quantity },
+    );
+    await api.get('/items?q=3').expect(200, { q: [3] });
+    await api.get('/items?q=1').expect(400, /must be >= 2/);
+  });
+
+  it('recognizes exploded properties declared only by a sibling', async () => {
+    const api = client(
+      '3.1.0',
+      { properties: { x: { type: 'integer' } } },
+      { Q: { type: 'object' } },
+    );
+    await api.get('/items?x=3').expect(200, { q: { x: 3 } });
+  });
+
+  it('coerces a sibling narrowing a 3.1 union', async () => {
+    const api = client(
+      '3.1.0',
+      { type: 'integer' },
+      { Q: { type: ['integer', 'string'] } },
+    );
+    await api.get('/items?q=3').expect(200, { q: 3 });
+    await api.get('/items?q=abc').expect(400);
+  });
+
+  it('preserves target properties when removing additional properties', async () => {
+    const api = client(
+      '3.1.0',
+      { properties: { x: { type: 'integer' } } },
+      {
+        Q: {
+          type: 'object',
+          properties: { x: {}, y: { type: 'string' } },
+          required: ['y'],
+        },
+      },
+      pointer,
+      'query',
+      { validateRequests: { removeAdditional: 'all' } },
+    );
+    await api.get('/items?x=3&y=abc').expect(200, { q: { x: 3, y: 'abc' } });
+  });
 });

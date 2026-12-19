@@ -413,4 +413,59 @@ describe('validator cache compatibility', () => {
     for (let i = 0; i < 2; i++)
       await request(app).get('/items').expect(200, {});
   });
+  it('resolves local anchors inside path and media type dictionaries', async () => {
+    const source = {
+      responses: {
+        200: {
+          description: 'OK',
+          content: json({ $anchor: 'amount', type: 'integer', minimum: 2 }),
+        },
+      },
+    };
+    const get = {
+      parameters: [{ name: 'q', in: 'query', schema: { $ref: '#amount' } }],
+      responses: { 200: { description: 'OK' } },
+    };
+    const apiSpec = {
+      openapi: '3.1.0',
+      info,
+      paths: { '/source': { get: source }, '/items': { get } },
+    };
+    const app = express();
+    app.use(middleware({ apiSpec: apiSpec as OpenAPIV3.DocumentV3 }));
+    app.get('/items', (req, res) => {
+      res.json(req.query);
+    });
+    app.use(errors);
+    await request(app).get('/items?q=3').expect(200, { q: 3 });
+    await request(app)
+      .get('/items?q=1')
+      .expect(400, /must be >= 2/);
+  });
+
+  it('keeps 3.1 header examples out of the response schema index', async () => {
+    const header = () => ({
+      schema: { type: 'object' },
+      example: { $id: 'test' },
+    });
+    const get = {
+      responses: {
+        200: { description: 'OK', headers: { A: header(), B: header() } },
+      },
+    };
+    const apiSpec = { openapi: '3.1.0', info, paths: { '/items': { get } } };
+    const app = express();
+    app.use(
+      middleware({
+        apiSpec: apiSpec as OpenAPIV3.DocumentV3,
+        validateRequests: false,
+        validateResponses: true,
+      }),
+    );
+    app.get('/items', (_req, res) => {
+      res.end();
+    });
+    app.use(errors);
+    await request(app).get('/items').expect(200);
+  });
 });
