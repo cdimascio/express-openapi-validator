@@ -1,6 +1,8 @@
 import Ajv, { ValidateFunction } from 'ajv';
-import { NextFunction, RequestHandler, Response } from 'express';
-import { createRequestAjv } from '../framework/ajv';
+import { NextFunction, Response } from 'express';
+import { routeMatch } from '../framework/openapi.context';
+import { Compilation, compileOnce } from './validator.cache';
+import { compileWrapper, createValidationAjv } from '../framework/ajv';
 import {
   BadRequest,
   BodySchema,
@@ -13,14 +15,13 @@ import {
   ValidateRequestOpts,
   ValidationSchema,
 } from '../framework/types';
-import { BodySchemaParser } from './parsers/body.parse';
+import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
   ContentType,
   ajvErrorsToValidatorError,
   augmentAjvErrors,
-  useAjvCache,
 } from './util';
 
 type OperationObject = OpenAPIV3.OperationObject;
@@ -30,7 +31,11 @@ type SecurityRequirementObject = OpenAPIV3.SecurityRequirementObject;
 type SecuritySchemeObject = OpenAPIV3.SecuritySchemeObject;
 type ApiKeySecurityScheme = OpenAPIV3.ApiKeySecurityScheme;
 export class RequestValidator {
-  private middlewareCache: { [key: string]: RequestHandler } = {};
+  private readonly bodyParsers = new WeakMap<OperationObject, BodySchemaParser>();
+  private readonly middlewareCache = new Map<
+    BodySelection,
+    Compilation<ReturnType<RequestValidator['buildMiddleware']>>
+  >();
   private apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
   private ajv: Ajv;
   private ajvBody: Ajv;
@@ -40,21 +45,21 @@ export class RequestValidator {
     apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     options: RequestValidatorOptions = {},
   ) {
-    this.middlewareCache = {};
     this.apiDoc = apiDoc;
     // Examples not needed for validation
     delete this.apiDoc.components?.examples;
     this.requestOpts.allowUnknownQueryParameters =
       options.allowUnknownQueryParameters;
 
-    this.ajv = createRequestAjv(
+    this.ajv = createValidationAjv(
       apiDoc,
       // This should always be true as it handles query params (everything, but the body)
       // This should always be coerced. Note that coerceTypes = 'array` also operates as true
       // but also coerces 'array' types
       !options.coerceTypes ? { ...options, coerceTypes: true } : options,
+      'request',
     );
-    this.ajvBody = createRequestAjv(apiDoc, options);
+    this.ajvBody = createValidationAjv(apiDoc, options, 'request');
   }
 
   public validate(
@@ -69,20 +74,23 @@ export class RequestValidator {
       return next();
     }
 
-    const openapi = <OpenApiRequestMetadata>req.openapi;
+    const openapi = routeMatch(req) ?? req.openapi;
     const path = openapi.expressRoute;
     const reqSchema = openapi.schema;
-    // cache middleware by combining method, path, and contentType
-    const contentType = ContentType.from(req);
-    const contentTypeKey = contentType.normalize() ?? 'not_provided';
-    // use openapi.expressRoute as path portion of key
-    const key = `${req.method}-${path}-${contentTypeKey}`;
-
-    if (!this.middlewareCache[key]) {
-      const middleware = this.buildMiddleware(path, reqSchema, contentType, key);
-      this.middlewareCache[key] = middleware;
+    let parser = this.bodyParsers.get(reqSchema);
+    if (!parser) {
+      parser = new BodySchemaParser(reqSchema);
+      this.bodyParsers.set(reqSchema, parser);
     }
-    return this.middlewareCache[key](req, res, next);
+
+    // Only declared media types can create cache entries. Match every request
+    // so unsupported types still fail after the cache is warm.
+    const contentType = ContentType.from(req);
+    const key = parser.parse(path, contentType);
+    const middleware = compileOnce(this.middlewareCache, key, () =>
+      this.buildMiddleware(path, reqSchema, key.schema),
+    );
+    return middleware(req, res, next, contentType);
   }
 
   private warnUnknownQueryParametersKeyword(
@@ -102,25 +110,28 @@ export class RequestValidator {
   private buildMiddleware(
     path: string,
     reqSchema: OperationObject,
-    contentType: ContentType,
-    ajvCacheKey: string
-  ): RequestHandler {
+    body: BodySchema,
+  ) {
     const apiDoc = this.apiDoc;
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
-    const parameters = schemaParser.parse(path, reqSchema.parameters);
+    const { parameters, resolved } = schemaParser.parse(path, reqSchema.parameters);
     const securityQueryParam = Security.queryParam(apiDoc, reqSchema);
-    const body = new BodySchemaParser().parse(path, reqSchema, contentType);
-    const validator = new Validator(this.apiDoc, parameters, body, {
+    const validator = new Validator(this.apiDoc, parameters, resolved, body, {
       general: this.ajv,
       body: this.ajvBody,
-    }, ajvCacheKey);
+    });
 
     const allowUnknownQueryParameters = !!(
       reqSchema['x-eov-allow-unknown-query-parameters'] ??
       this.warnUnknownQueryParametersKeyword(reqSchema)
     );
 
-    return (req: OpenApiRequest, res: Response, next: NextFunction): void => {
+    return (
+      req: OpenApiRequest,
+      res: Response,
+      next: NextFunction,
+      contentType: ContentType,
+    ): void => {
       const openapi = <OpenApiRequestMetadata>req.openapi;
       const pathParams = Object.keys(openapi.pathParams);
       const hasPathParams = pathParams.length > 0;
@@ -301,22 +312,24 @@ class Validator {
   constructor(
     apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     parametersSchema: ParametersSchema,
+    resolved: ParametersSchema,
     bodySchema: BodySchema,
     ajv: {
       general: Ajv;
       body: Ajv;
     },
-    ajvCacheKey: string
   ) {
     this.apiDoc = apiDoc;
     this.schemaGeneral = this._schemaGeneral(parametersSchema);
     this.schemaBody = this._schemaBody(bodySchema);
     this.allSchemaProperties = {
-      ...(<any>this.schemaGeneral).properties, // query, header, params props
+      ...resolved,
       body: (<any>this.schemaBody).properties.body, // body props
     };
-    this.validatorGeneral = useAjvCache(ajv.general, this.schemaGeneral, ajvCacheKey);
-    this.validatorBody = useAjvCache(ajv.body, this.schemaBody, ajvCacheKey);
+    // The middleware cache owns these validators. Registering string keys
+    // with Ajv would share a namespace with user-defined schema IDs.
+    this.validatorGeneral = compileWrapper(ajv.general, this.schemaGeneral);
+    this.validatorBody = compileWrapper(ajv.body, this.schemaBody);
   }
 
   private _schemaGeneral(parameters: ParametersSchema): object {

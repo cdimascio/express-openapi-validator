@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { formats } from '../src/framework/ajv/formats';
 import { expect } from 'chai';
 import * as request from 'supertest';
 import { createApp } from './common/app';
@@ -50,9 +51,6 @@ describe('path params', () => {
   after(() => {
     app.server.close();
   });
-
-  // TODO add tests for min and max float values
-  // TODO add tests for min max float and max min float
 
   it('should handle float type with negative', async () =>
     request(app)
@@ -137,4 +135,42 @@ describe('path params', () => {
         string_id: 'abc',
       })
       .expect(200));
+});
+
+describe('built-in formats', () => {
+  it('checks signed int32 boundaries and rejects fractions', () => {
+    const { validate } = formats.int32;
+    for (const value of [-2147483648, 0, 2147483647]) {
+      expect(validate(value)).to.be.true;
+    }
+    for (const value of [-2147483649, 0.5, 2147483648]) {
+      expect(validate(value)).to.be.false;
+    }
+  });
+
+  it('checks int64 values that JavaScript numbers can represent exactly', () => {
+    const { validate } = formats.int64;
+    expect(validate(-(2 ** 63))).to.be.true;
+    expect(validate(2 ** 62)).to.be.true;
+    for (const value of [-(2 ** 64), 2 ** 64, 1.5]) {
+      expect(validate(value)).to.be.false;
+    }
+  });
+
+  it('accepts zero and both signs of the float32 normal range', () => {
+    const { validate } = formats.float;
+    expect(validate(0)).to.be.true;
+    for (const sign of [-1, 1]) {
+      expect(validate(sign * 1.1754943508222875e-38)).to.be.true;
+      expect(validate(sign * 3.4028234663852886e38)).to.be.true;
+      expect(validate(sign * 3.5e38)).to.be.false;
+    }
+  });
+
+  it('checks base64 length, alphabet and padding for byte strings', () => {
+    expect(formats.byte('YQ==')).to.be.true;
+    expect(formats.byte('YQ=')).to.be.false;
+    expect(formats.byte('YQ!=')).to.be.false;
+    expect(formats.byte('Y=Q=')).to.be.false;
+  });
 });

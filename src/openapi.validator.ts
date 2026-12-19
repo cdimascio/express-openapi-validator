@@ -1,9 +1,10 @@
+import mung from './framework/modded.express.mung';
 import { Options } from 'ajv';
 import ono from 'ono';
 import * as express from 'express';
 import * as middlewares from './middlewares';
 import { Application, Response, NextFunction, Router } from 'express';
-import { OpenApiContext } from './framework/openapi.context';
+import { OpenApiContext, routeMatch } from './framework/openapi.context';
 import { Spec } from './framework/openapi.spec.loader';
 import {
   NormalizedOpenApiValidatorOpts,
@@ -194,7 +195,9 @@ export class OpenApiValidator {
       let reqmw;
       middlewares.push(function requestMiddleware(req, res, next) {
         return pContext
-          .then(({ context: { apiDoc } }) => {
+          .then(({ context: { apiDoc, requestMetadata } }) => {
+            // An ignored route can still carry metadata from a mounted validator.
+            if (!requestMetadata.has(routeMatch(req))) return next();
             reqmw = reqmw || self.requestValidationMiddleware(apiDoc);
             return reqmw(req, res, next);
           })
@@ -204,11 +207,16 @@ export class OpenApiValidator {
 
     // response middleware
     if (this.options.validateResponses) {
+      const ignored = mung.json((body) => body);
       let resmw;
       middlewares.push(function responseMiddleware(req, res, next) {
         return pContext
-          .then(({ responseApiDoc, context: { serial } }) => {
-            resmw = resmw || self.responseValidationMiddleware(responseApiDoc, serial);
+          .then(({ responseApiDoc, context }) => {
+            // Preserve null-to-204 handling without building an unrelated validator.
+            if (!context.requestMetadata.has(routeMatch(req))) {
+              return ignored(req, res, next);
+            }
+            resmw = resmw || self.responseValidationMiddleware(responseApiDoc, context);
             return resmw(req, res, next);
           })
           .catch(next);
@@ -291,14 +299,14 @@ export class OpenApiValidator {
     return (req, res, next) => requestValidator.validate(req, res, next);
   }
 
-  private responseValidationMiddleware(apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1, serial: number) {
+  private responseValidationMiddleware(apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1, context: OpenApiContext) {
     return new middlewares.ResponseValidator(
       apiDoc,
       this.ajvOpts.response,
       // This has already been converted from boolean if required
       this.options.validateResponses as ValidateResponseOpts,
-      serial
-    ).validate();
+      context.serial,
+    ).validate(context.requestMetadata);
   }
 
   async installOperationHandlers(baseUrl: string, context: OpenApiContext): Promise<Router> {

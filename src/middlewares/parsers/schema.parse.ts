@@ -19,7 +19,10 @@ export class ParametersSchemaParser {
   private _ajv: Ajv;
   private _apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
 
-  constructor(ajv: Ajv, apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1) {
+  constructor(
+    ajv: Ajv,
+    apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  ) {
     this._ajv = ajv;
     this._apiDocs = apiDocs;
   }
@@ -30,7 +33,13 @@ export class ParametersSchemaParser {
    * @param path
    * @param parameters
    */
-  public parse(path: string, parameters: Parameter[] = []): ParametersSchema {
+  public parse(path: string, parameters: Parameter[] = []) {
+    const resolved: ParametersSchema = {
+      query: {},
+      headers: {},
+      params: {},
+      cookies: {},
+    };
     const schemas = { query: {}, headers: {}, params: {}, cookies: {} };
 
     parameters.forEach((p) => {
@@ -42,13 +51,19 @@ export class ParametersSchemaParser {
       const { name, schema } = normalizeParameter(this._ajv, parameter);
 
       if (!schemas[reqField].properties) {
+        resolved[reqField] = { properties: {} };
         schemas[reqField] = {
           type: 'object',
           properties: {},
         };
       }
 
-      schemas[reqField].properties[name] = schema;
+      // Keep identified resources in their original location. Ajv reads
+      // defaults from the immediate property, while mutation needs the target.
+      resolved[reqField].properties[name] = schema;
+      schemas[reqField].properties[name] = parameter.schema?.['$ref']
+        ? { default: schema.default, ...parameter.schema }
+        : schema;
       if (reqField === 'query' && parameter.allowEmptyValue) {
         if (!schemas[reqField].allowEmptyValue) {
           schemas[reqField].allowEmptyValue = new Set<string>();
@@ -63,7 +78,10 @@ export class ParametersSchemaParser {
       }
     });
 
-    return schemas;
+    for (const field of Object.keys(schemas)) {
+      resolved[field] = { ...schemas[field], ...resolved[field] };
+    }
+    return { parameters: schemas, resolved };
   }
 
   private validateParameterType(

@@ -23,6 +23,15 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/EntityRequest'
+          'application/json; version=2':
+            schema:
+              type: object
+              properties:
+                request:
+                  type: string
+                additionalProperty:
+                  type: [string, 'null']
+              unevaluatedProperties: false
       responses:
         '204':
           description: No Content

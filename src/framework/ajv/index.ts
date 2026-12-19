@@ -8,6 +8,16 @@ import { AjvInstance, OpenAPIV3, Options, SerDes } from '../types';
 import * as traverse from 'json-schema-traverse';
 import { factoryAjv } from './factory';
 
+// The middleware retains the compiled functions. Drop each temporary schema
+// even when compilation fails partway through a request or response table.
+export function compileWrapper(ajv: AjvInstance, schema: object) {
+  try {
+    return ajv.compile(schema);
+  } finally {
+    ajv.removeSchema(schema);
+  }
+}
+
 interface SerDesSchema extends Partial<SerDes> {
   kind?: 'req' | 'res';
 }
@@ -16,14 +26,27 @@ export function createRequestAjv(
   openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
   options: Options = {},
 ): AjvInstance {
-  return createAjv(openApiSpec, options);
+  const ajv = createAjv(openApiSpec, options);
+  // Preprocessing and multipart lookup also inspect non-schema objects.
+  // Only expose schema components for compilation in these consumers.
+  for (const [id, schema] of Object.entries(openApiSpec.components?.schemas ?? {})) {
+    ajv.addSchema(schema, `#/components/schemas/${id}`);
+  }
+  return ajv;
 }
 
-export function createResponseAjv(
+export function createValidationAjv(
   openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
-  options: Options = {},
+  options: Options,
+  direction: 'request' | 'response',
 ): AjvInstance {
-  return createAjv(openApiSpec, options, false);
+  const ajv = createAjv(openApiSpec, options, direction === 'request');
+  // Component pointers are fragments of the transformed document. Registering
+  // each as a separate root makes nested references relative to the component.
+  const { paths, components } = openApiSpec;
+  ajv.addSchema({ paths, components }, '');
+
+  return ajv;
 }
 
 function createAjv(
@@ -35,6 +58,8 @@ function createAjv(
 
   const ajv = factoryAjv(openApiSpec.openapi, {
     ...ajvOptions,
+    // Anonymous operation wrappers must never replace the local reference root.
+    addUsedSchema: false,
     formats
   })
 
@@ -210,15 +235,6 @@ function createAjv(
 
         return () => true;
       },
-    });
-  }
-
-  if (openApiSpec.components?.schemas) {
-    Object.entries(openApiSpec.components.schemas).forEach(([id, schema]) => {
-      ajv.addSchema(
-        openApiSpec.components.schemas[id],
-        `#/components/schemas/${id}`,
-      );
     });
   }
 

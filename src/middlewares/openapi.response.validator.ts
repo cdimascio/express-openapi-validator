@@ -1,12 +1,13 @@
 import { RequestHandler } from 'express';
 import Ajv, { ValidateFunction, Options } from 'ajv';
 import mung from '../framework/modded.express.mung';
-import { createResponseAjv } from '../framework/ajv';
+import { routeMatch } from '../framework/openapi.context';
+import { Compilation, compileOnce } from './validator.cache';
+import { compileWrapper, createValidationAjv } from '../framework/ajv';
 import {
   augmentAjvErrors,
-  ContentType,
   ajvErrorsToValidatorError,
-  findResponseContent, useAjvCache,
+  findResponseContent,
 } from './util';
 import {
   OpenAPIV3,
@@ -28,9 +29,10 @@ interface ValidateResult {
 export class ResponseValidator {
   private ajvBody: Ajv;
   private spec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
-  private validatorsCache: {
-    [key: string]: { [key: string]: ValidateFunction };
-  } = {};
+  private readonly validatorsCache = new Map<
+    OpenAPIV3.ResponsesObject,
+    Compilation<{ [key: string]: ValidateFunction }>
+  >();
   private eovOptions: ValidateResponseOpts;
   private serial: number;
 
@@ -41,7 +43,7 @@ export class ResponseValidator {
     serial: number = -1,
   ) {
     this.spec = openApiSpec;
-    this.ajvBody = createResponseAjv(openApiSpec, options);
+    this.ajvBody = createValidationAjv(openApiSpec, options, 'response');
     this.eovOptions = eovOptions;
     this.serial = serial;
 
@@ -52,10 +54,12 @@ export class ResponseValidator {
     };
   }
 
-  public validate(): RequestHandler {
+  public validate(owned?: WeakSet<OpenApiRequestMetadata>): RequestHandler {
     return mung.json((body, req, res) => {
-      if (req.openapi && this.serial == req.openapi.serial) {
-        const openapi = <OpenApiRequestMetadata>req.openapi;
+      const openapi = owned ? routeMatch(req) : req.openapi;
+      // A later legacy match replaces only the public metadata.
+      if (req.openapi?.serial !== this.serial) return body;
+      if (openapi && (!owned || owned.has(openapi))) {
         // instead of openapi.schema, use openapi._responseSchema to get the response copy
         const responses: OpenAPIV3.ResponsesObject = (<any>openapi)
           ._responseSchema?.responses;
@@ -95,24 +99,15 @@ export class ResponseValidator {
   }
 
   // TODO public for test only - fix me
-  // Build validators for each url/method/contenttype tuple
+  // Each operation already contains all response statuses and media types.
   public _getOrBuildValidator(
-    req: OpenApiRequest,
+    _req: OpenApiRequest,
     responses: OpenAPIV3.ResponsesObject,
   ): { [key: string]: ValidateFunction } {
-    // get the request content type - used only to build the cache key
-    const contentTypeMeta = ContentType.from(req);
-    const contentType = contentTypeMeta.normalize() ?? 'not_provided';
-
-    const openapi = <OpenApiRequestMetadata>req.openapi;
-    const key = `${req.method}-${openapi.expressRoute}-${contentType}`;
-
-    let validators = this.validatorsCache[key];
-    if (!validators) {
-      validators = this.buildValidators(responses, key);
-      this.validatorsCache[key] = validators;
-    }
-    return validators;
+    // Downstream middleware can change req.method before res.json runs.
+    return compileOnce(this.validatorsCache, responses, () =>
+      this.buildValidators(responses),
+    );
   }
 
   // TODO public for test only - fix me
@@ -212,7 +207,7 @@ export class ResponseValidator {
    * @param responses
    * @returns a map of validators
    */
-  private buildValidators(responses: OpenAPIV3.ResponsesObject, ajvCacheKey: string): {
+  private buildValidators(responses: OpenAPIV3.ResponsesObject): {
     [key: string]: ValidateFunction;
   } {
     const validationTypes = (response) => {
@@ -295,7 +290,7 @@ export class ResponseValidator {
         const schema = contentTypeSchemas[contentType];
         schema.paths = this.spec.paths; // add paths for resolution with multi-file
         schema.components = this.spec.components; // add components for resolution w/ multi-file
-        const validator = useAjvCache(this.ajvBody, <object>schema, `${ajvCacheKey}-${code}-${contentType}`)
+        const validator = compileWrapper(this.ajvBody, schema);
         validators[code] = {
           ...validators[code],
           [contentType]: validator,
