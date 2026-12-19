@@ -468,4 +468,34 @@ describe('validator cache compatibility', () => {
     app.use(errors);
     await request(app).get('/items').expect(200);
   });
+
+  for (const name of ['x-auth', 'examples', 'example']) {
+    it(`indexes a schema anchor under a parameter named ${name}`, async () => {
+      const parameter = {
+        name: 'n',
+        in: 'query',
+        schema: { $anchor: 'amount', type: 'integer', minimum: 2 },
+      };
+      const get = {
+        parameters: [{ name: 'q', in: 'query', schema: { $ref: '#amount' } }],
+        responses: { 200: { description: 'OK' } },
+      };
+      const apiSpec = {
+        openapi: '3.1.0',
+        info,
+        components: { parameters: { [name]: parameter } },
+        paths: { '/items': { get } },
+      };
+      const app = express();
+      app.use(middleware({ apiSpec: apiSpec as OpenAPIV3.DocumentV3 }));
+      app.get('/items', (req, res) => {
+        res.json(req.query);
+      });
+      app.use(errors);
+      await request(app).get('/items?q=3').expect(200, { q: 3 });
+      await request(app)
+        .get('/items?q=1')
+        .expect(400, /must be >= 2/);
+    });
+  }
 });

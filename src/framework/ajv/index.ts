@@ -93,19 +93,31 @@ function indexDocument(ajv: AjvInstance, doc: Document) {
   const { schemas, ...components } = doc.components ?? {};
   const resources = new Set<object>(Object.values(schemas ?? {}));
   const seen = new Set<object>();
-  function collect(container: object) {
+  // Dictionary keys are user names, even when they resemble OpenAPI fields.
+  function collect(container: object, dictionary = false) {
     if (seen.has(container)) return;
     seen.add(container);
     for (const [key, value] of Object.entries(container)) {
       if (!value || typeof value !== 'object') continue;
-      if (key === 'schema') resources.add(value);
-      else if (key !== 'example' && key !== 'examples' && !key.startsWith('x-')) {
+      if (dictionary) {
         collect(value);
+      } else if (key === 'schema') {
+        resources.add(value);
+      } else if (
+        key !== 'example' && key !== 'examples' && !key.startsWith('x-')
+      ) {
+        const map =
+          container === components ||
+          key === 'headers' ||
+          key === 'content' ||
+          key === 'encoding' ||
+          key === 'responses';
+        collect(value, map);
       }
     }
   }
   collect(components);
-  if (doc.paths) collect(doc.paths);
+  if (doc.paths) collect(doc.paths, true);
   const $defs: Record<number, object> = {};
   let index = 0;
   for (const resource of resources) $defs[index++] = resource;
