@@ -1,3 +1,4 @@
+import mung from './framework/modded.express.mung';
 import { Options } from 'ajv';
 import ono from 'ono';
 import * as express from 'express';
@@ -206,11 +207,15 @@ export class OpenApiValidator {
 
     // response middleware
     if (this.options.validateResponses) {
+      const ignored = mung.json((body) => body);
       let resmw;
       middlewares.push(function responseMiddleware(req, res, next) {
         return pContext
           .then(({ responseApiDoc, context }) => {
-            if (!context.requestMetadata.has(routeMatch(req))) return next();
+            // Preserve null-to-204 handling without building an unrelated validator.
+            if (!context.requestMetadata.has(routeMatch(req))) {
+              return ignored(req, res, next);
+            }
             resmw = resmw || self.responseValidationMiddleware(responseApiDoc, context);
             return resmw(req, res, next);
           })

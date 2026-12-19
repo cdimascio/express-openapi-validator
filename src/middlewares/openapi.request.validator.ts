@@ -2,7 +2,7 @@ import Ajv, { ValidateFunction } from 'ajv';
 import { NextFunction, Response } from 'express';
 import { routeMatch } from '../framework/openapi.context';
 import { Compilation, compileOnce } from './validator.cache';
-import { compileWrapper, createRequestAjv } from '../framework/ajv';
+import { compileWrapper, createValidationAjv } from '../framework/ajv';
 import {
   BadRequest,
   BodySchema,
@@ -51,17 +51,15 @@ export class RequestValidator {
     this.requestOpts.allowUnknownQueryParameters =
       options.allowUnknownQueryParameters;
 
-    this.ajv = createRequestAjv(
+    this.ajv = createValidationAjv(
       apiDoc,
       // This should always be true as it handles query params (everything, but the body)
       // This should always be coerced. Note that coerceTypes = 'array` also operates as true
       // but also coerces 'array' types
       !options.coerceTypes ? { ...options, coerceTypes: true } : options,
+      'request',
     );
-    // Give local parameter pointers a stable document root before the first
-    // operation is compiled, including refs into nested component properties.
-    this.ajv.addSchema({ paths: apiDoc.paths, components: apiDoc.components }, '');
-    this.ajvBody = createRequestAjv(apiDoc, options);
+    this.ajvBody = createValidationAjv(apiDoc, options, 'request');
   }
 
   public validate(
@@ -116,9 +114,9 @@ export class RequestValidator {
   ) {
     const apiDoc = this.apiDoc;
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
-    const parameters = schemaParser.parse(path, reqSchema.parameters);
+    const { parameters, resolved } = schemaParser.parse(path, reqSchema.parameters);
     const securityQueryParam = Security.queryParam(apiDoc, reqSchema);
-    const validator = new Validator(this.apiDoc, parameters, body, {
+    const validator = new Validator(this.apiDoc, parameters, resolved, body, {
       general: this.ajv,
       body: this.ajvBody,
     });
@@ -314,6 +312,7 @@ class Validator {
   constructor(
     apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     parametersSchema: ParametersSchema,
+    resolved: ParametersSchema,
     bodySchema: BodySchema,
     ajv: {
       general: Ajv;
@@ -324,7 +323,7 @@ class Validator {
     this.schemaGeneral = this._schemaGeneral(parametersSchema);
     this.schemaBody = this._schemaBody(bodySchema);
     this.allSchemaProperties = {
-      ...(<any>this.schemaGeneral).properties, // query, header, params props
+      ...resolved,
       body: (<any>this.schemaBody).properties.body, // body props
     };
     // The middleware cache owns these validators. Registering string keys

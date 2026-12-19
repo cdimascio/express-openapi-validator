@@ -53,7 +53,9 @@ export function applyOpenApiMetadata(
       openApiContext.recordMatch(req, matched);
       req.params = pathParams;
       if (responseApiDoc) {
-        // add the response schema if validating responses
+        // A legacy match replaces req.openapi without updating the shared
+        // symbol. This flag survives spread and JSON copies of our metadata.
+        (<any>req.openapi)._eovResponseMatch = true;
         (<any>req.openapi)._responseSchema = (<any>matched)._responseSchema;
       }
     } else if (

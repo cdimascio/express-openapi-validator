@@ -3,7 +3,7 @@ import Ajv, { ValidateFunction, Options } from 'ajv';
 import mung from '../framework/modded.express.mung';
 import { routeMatch } from '../framework/openapi.context';
 import { Compilation, compileOnce } from './validator.cache';
-import { compileWrapper, createResponseAjv } from '../framework/ajv';
+import { compileWrapper, createValidationAjv } from '../framework/ajv';
 import {
   augmentAjvErrors,
   ajvErrorsToValidatorError,
@@ -43,7 +43,7 @@ export class ResponseValidator {
     serial: number = -1,
   ) {
     this.spec = openApiSpec;
-    this.ajvBody = createResponseAjv(openApiSpec, options);
+    this.ajvBody = createValidationAjv(openApiSpec, options, 'response');
     this.eovOptions = eovOptions;
     this.serial = serial;
 
@@ -57,6 +57,7 @@ export class ResponseValidator {
   public validate(owned?: WeakSet<OpenApiRequestMetadata>): RequestHandler {
     return mung.json((body, req, res) => {
       const openapi = owned ? routeMatch(req) : req.openapi;
+      if (owned && !req.openapi?._eovResponseMatch) return body;
       if (openapi && (owned ? owned.has(openapi) : this.serial === openapi.serial)) {
         // instead of openapi.schema, use openapi._responseSchema to get the response copy
         const responses: OpenAPIV3.ResponsesObject = (<any>openapi)
