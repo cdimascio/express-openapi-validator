@@ -65,6 +65,56 @@ describe('validator cache compatibility', () => {
     }
   }
 
+  for (const openapi of ['3.0.3', '3.1.0']) {
+    it(`resolves body and response references with ${openapi} component names and anchors`, async () => {
+      const anchored = openapi === '3.1.0';
+      const schemas = {
+        id: { type: 'string' },
+        Quantity: {
+          type: 'integer',
+          minimum: 2,
+          ...(anchored && { $anchor: 'quantity' }),
+        },
+      };
+      const content = json({
+        type: 'object',
+        allOf: [{ type: 'object' }],
+        properties: {
+          x: { $ref: anchored ? '#quantity' : '#/components/schemas/Quantity' },
+        },
+      });
+      const post = {
+        requestBody: { content },
+        responses: { 200: { description: 'OK', content } },
+      };
+      const apiSpec = {
+        openapi,
+        info,
+        components: { schemas },
+        paths: { '/items': { post } },
+      };
+      const app = express();
+      app.use(
+        express.json(),
+        middleware({
+          apiSpec: apiSpec as OpenAPIV3.DocumentV3,
+          validateResponses: true,
+        }),
+      );
+      app.post('/items', (req, res) => {
+        res.json(req.get('bad') ? { x: 1 } : req.body);
+      });
+      app.use(errors);
+      const send = (x: number) => request(app).post('/items').send({ x });
+      await send(3).expect(200, { x: 3 });
+      await send(1).expect(400, /must be >= 2/);
+      await send(3)
+        .set('bad', '1')
+        .expect(500, /must be >= 2/);
+      await send(3).expect(200, { x: 3 });
+    });
+  }
+
   it('coerces a query pointer without duplicating its resource ID', async () => {
     const x = {
       $id: 'https://example.test/quantity',
