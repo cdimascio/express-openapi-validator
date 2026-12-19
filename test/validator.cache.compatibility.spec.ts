@@ -342,4 +342,75 @@ describe('validator cache compatibility', () => {
       assert.equal(builds, 1);
     });
   }
+  for (const sibling of [{ description: 'Count' }, { minimum: 2 }]) {
+    it(`deserializes the body after a parameter with ${Object.keys(sibling)[0]}`, async () => {
+      const post = {
+        parameters: [
+          {
+            name: 'q',
+            in: 'query',
+            schema: { $ref: '#/components/schemas/Q', ...sibling },
+          },
+        ],
+        requestBody: {
+          content: json({
+            type: 'object',
+            properties: { d: { type: 'string', format: 'date' } },
+          }),
+        },
+        responses: { 200: { description: 'OK' } },
+      };
+      const apiSpec = {
+        openapi: '3.1.0',
+        info,
+        components: { schemas: { Q: { type: 'integer' } } },
+        paths: { '/items': { post } },
+      };
+      const app = express();
+      app.use(
+        express.json(),
+        middleware({
+          apiSpec: apiSpec as OpenAPIV3.DocumentV3,
+          serDes: [{ format: 'date', deserialize: (s: string) => new Date(s) }],
+        }),
+      );
+      app.post('/items', (req, res) => {
+        res.json({ q: req.query.q, date: req.body.d instanceof Date });
+      });
+      app.use(errors);
+      for (let i = 0; i < 2; i++)
+        await request(app)
+          .post('/items?q=7')
+          .send({ d: '2025-01-01' })
+          .expect(200, { q: 7, date: true });
+    });
+  }
+
+  it('ignores repeated $id data in 3.0 examples on unused responses', async () => {
+    const response = () => ({
+      description: 'OK',
+      content: {
+        'application/json': {
+          schema: { type: 'object' },
+          example: { $id: 'https://example.org/schema' },
+        },
+      },
+    });
+    const apiSpec = {
+      openapi: '3.0.3',
+      info,
+      components: { responses: { A: response(), B: response() } },
+      paths: {
+        '/items': { get: { responses: { 200: { description: 'OK' } } } },
+      },
+    };
+    const app = express();
+    app.use(middleware({ apiSpec: apiSpec as OpenAPIV3.DocumentV3 }));
+    app.get('/items', (_req, res) => {
+      res.json({});
+    });
+    app.use(errors);
+    for (let i = 0; i < 2; i++)
+      await request(app).get('/items').expect(200, {});
+  });
 });

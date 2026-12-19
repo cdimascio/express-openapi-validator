@@ -216,4 +216,48 @@ describe('referenced parameter validation', () => {
     await api.get('/items?q=3').expect(200, { q: 3 });
     await api.get('/items?q=invalid').expect(400, /integer/);
   });
+  for (const name of ['default', 'format', 'properties', 'enum']) {
+    it(`resolves an anchor on a component named ${name}`, async () => {
+      const api = client(
+        '3.1.0',
+        {},
+        {
+          [name]: { ...quantity, $anchor: 'amount' },
+        },
+        '#amount',
+      );
+      await api.get('/items?q=3').expect(200, { q: 3 });
+      await api.get('/items?q=1').expect(400, /must be >= 2/);
+    });
+  }
+
+  it('coerces array items typed only beside a 3.1 reference', async () => {
+    const api = client(
+      '3.1.0',
+      { items: { type: 'integer', minimum: 2 } },
+      { Q: { type: 'array', minItems: 1 } },
+    );
+    await api.get('/items?q=3&q=4').expect(200, { q: [3, 4] });
+    await api.get('/items?q=1&q=4').expect(400, /must be >= 2/);
+  });
+
+  it('coerces object properties typed only beside a 3.1 reference', async () => {
+    const api = client(
+      '3.1.0',
+      { properties: { x: { type: 'integer' } } },
+      { Q: { type: 'object', properties: { x: {} } } },
+    );
+    await api.get('/items?x=3').expect(200, { q: { x: 3 } });
+    await api.get('/items?x=x').expect(400, /integer/);
+  });
+
+  it('applies composed constraints to the coerced sibling type', async () => {
+    const api = client(
+      '3.1.0',
+      { type: 'integer' },
+      { Q: { allOf: [{ minimum: 2 }] } },
+    );
+    await api.get('/items?q=3').expect(200, { q: 3 });
+    await api.get('/items?q=1').expect(400, /must be >= 2/);
+  });
 });
