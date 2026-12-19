@@ -28,7 +28,7 @@ describe('local parameter references', () => {
               Thing: {
                 type: 'object' as const,
                 properties: {
-                  qty: { type: 'integer' as const, minimum: 2 },
+                  qty: { type: 'integer' as const, minimum: 2, default: 4 },
                 },
               },
             },
@@ -60,6 +60,7 @@ describe('local parameter references', () => {
         if (warm) await client.get('/other').expect(200);
         await client.get('/test?q=1').expect(400, /must be >= 2/);
         await client.get('/test?q=3').expect(200, { q: 3 });
+        await client.get('/test').expect(200, { q: 4 });
         await client.get('/test?q=1').expect(400);
       });
     }
