@@ -26,6 +26,9 @@ describe('#1065 - parameter defaults inside allOf', () => {
         app.get(`${app.basePath}/pets`, echo);
         app.get(`${app.basePath}/invalid-default`, echo);
         app.get(`${app.basePath}/param-ref`, echo);
+        app.get(`${app.basePath}/cookies`, (req, res) => {
+          res.json({ cookies: req.cookies });
+        });
         app.get(`${app.basePath}/deep`, echo);
         app.post(`${app.basePath}/bodies`, echo);
         app.use((err, req, res, next) => {
@@ -90,6 +93,19 @@ describe('#1065 - parameter defaults inside allOf', () => {
     getPets().then((r) =>
       expect(r.body.query.viaParameterPointer).to.equal('pending'),
     ));
+
+  it('should reject a missing required cookie whose default is in allOf', async () =>
+    request(app)
+      .get(`${app.basePath}/cookies`)
+      .expect(400)
+      .then((r) => expect(r.body.message).to.include('session')));
+
+  it('should not report an inferred cookie default as validated', async () =>
+    request(app)
+      .get(`${app.basePath}/cookies`)
+      .set('Cookie', 'session=xyz')
+      .expect(200)
+      .then((r) => expect(r.body.cookies).to.deep.equal({ session: 'xyz' })));
 
   it('should not add a default to a shared schema used elsewhere', async () =>
     getPets().then((r) => expect(r.body.query).to.not.have.property('plain')));
@@ -408,6 +424,218 @@ describe('#1065 - OpenAPI 3.1 $ref with a sibling default', () => {
     expect(
       (parsed.query as { properties: Record<string, { default?: unknown }> })
         .properties.status.default,
-    ).to.not.equal('available');
+    ).to.be.undefined;
+  });
+});
+
+describe('#1065 - parameter locations and OpenAPI 3.1 root $ref', () => {
+  type Parsed = Record<
+    string,
+    { properties?: Record<string, { default?: unknown }> }
+  >;
+  const components = {
+    schemas: {
+      Status: { type: 'string', enum: ['available', 'pending', 'sold'] },
+      StatusAllOf: {
+        allOf: [
+          { $ref: '#/components/schemas/Status' },
+          { default: 'available' },
+        ],
+      },
+      Plain: { type: 'string' },
+      Sold: { default: 'sold' },
+    },
+    parameters: {
+      StatusParam: {
+        name: 'status',
+        in: 'query',
+        schema: { type: 'string', enum: ['available'], default: 'bogus' },
+      },
+    },
+  };
+  const docFor = (openapi: string) =>
+    ({
+      openapi,
+      info: { title: 't', version: '1' },
+      paths: {},
+      components,
+    }) as unknown as OpenAPIV3.DocumentV3_1;
+  const parse = (
+    parameter: object,
+    { openapi = '3.1.0', ajv }: { openapi?: string; ajv?: unknown } = {},
+  ) => {
+    const doc = docFor(openapi);
+    return new ParametersSchemaParser(
+      (ajv ?? createRequestAjv(doc, { formats: {} })) as never,
+      doc,
+    ).parse('/pets', [
+      parameter as OpenAPIV3.ParameterObject,
+    ]) as unknown as Parsed;
+  };
+  const statusOf = (parsed: Parsed) => parsed.query.properties.status.default;
+  const conflicting = {
+    name: 'status',
+    in: 'query',
+    schema: {
+      $ref: '#/components/schemas/StatusAllOf',
+      allOf: [{ default: 'sold' }],
+    },
+  };
+
+  it('should not infer when a root $ref and its sibling allOf conflict', () => {
+    expect(statusOf(parse(conflicting))).to.be.undefined;
+  });
+
+  it('should not infer on a conflict with a resolver that returns the target', () => {
+    const mockAjv = {
+      getSchema: (ref: string) =>
+        ref === '#/components/schemas/StatusAllOf'
+          ? { schema: components.schemas.StatusAllOf }
+          : undefined,
+    };
+    expect(statusOf(parse(conflicting, { ajv: mockAjv }))).to.be.undefined;
+  });
+
+  it('should infer when a root $ref and its sibling allOf agree', () => {
+    const agreeing = {
+      ...conflicting,
+      schema: { ...conflicting.schema, allOf: [{ default: 'available' }] },
+    };
+    expect(statusOf(parse(agreeing))).to.equal('available');
+  });
+
+  it('should not infer from a sibling allOf that validation drops', () => {
+    // `normalizeParameter` validates only the `$ref` target, so a default
+    // found only next to the `$ref` would skip validation.
+    const sibling = {
+      ...conflicting,
+      schema: {
+        $ref: '#/components/schemas/Plain',
+        allOf: [{ enum: ['available'] }, { default: 'bogus' }],
+      },
+    };
+    expect(statusOf(parse(sibling))).to.be.undefined;
+  });
+
+  it('should infer when a root $ref and its sibling agree on an array', () => {
+    const doc = {
+      ...docFor('3.1.0'),
+      components: {
+        schemas: {
+          Tags: {
+            allOf: [{ type: 'array' }, { default: ['a', 'b'] }],
+          },
+        },
+      },
+    } as unknown as OpenAPIV3.DocumentV3_1;
+    const parsed = new ParametersSchemaParser(
+      createRequestAjv(doc, { formats: {} }) as never,
+      doc,
+    ).parse('/pets', [
+      {
+        name: 'tags',
+        in: 'query',
+        schema: {
+          $ref: '#/components/schemas/Tags',
+          allOf: [{ default: ['a', 'b'] }],
+        },
+      } as OpenAPIV3.ParameterObject,
+    ]) as unknown as Parsed;
+    expect(parsed.query.properties.tags.default).to.deep.equal(['a', 'b']);
+  });
+
+  it('should not infer when a later or referenced sibling member conflicts', () => {
+    const later = {
+      ...conflicting,
+      schema: {
+        $ref: '#/components/schemas/StatusAllOf',
+        allOf: [{ type: 'string' }, { $ref: '#/components/schemas/Sold' }],
+      },
+    };
+    expect(statusOf(parse(later))).to.be.undefined;
+  });
+
+  it('should not infer when a sibling allOf has an unresolved $ref', () => {
+    const unresolved = {
+      ...conflicting,
+      schema: {
+        $ref: '#/components/schemas/StatusAllOf',
+        allOf: [{ $ref: '#/components/schemas/Missing' }],
+      },
+    };
+    expect(statusOf(parse(unresolved))).to.be.undefined;
+  });
+
+  it('should ignore siblings of a root $ref in OpenAPI 3.0', () => {
+    expect(statusOf(parse(conflicting, { openapi: '3.0.3' }))).to.equal(
+      'available',
+    );
+    const siblingDefault = {
+      ...conflicting,
+      schema: { $ref: '#/components/schemas/StatusAllOf', default: 'sold' },
+    };
+    expect(statusOf(parse(siblingDefault, { openapi: '3.0.3' }))).to.equal(
+      'available',
+    );
+  });
+
+  it('should infer through a root $ref with no default next to it', () => {
+    const plain = {
+      ...conflicting,
+      schema: { $ref: '#/components/schemas/StatusAllOf' },
+    };
+    const typed = {
+      ...conflicting,
+      schema: {
+        $ref: '#/components/schemas/StatusAllOf',
+        allOf: [{ type: 'string' }],
+      },
+    };
+    expect(statusOf(parse(plain))).to.equal('available');
+    expect(statusOf(parse(typed))).to.equal('available');
+  });
+
+  it('should not infer for a root $ref outside components.schemas', () => {
+    const outside = {
+      name: 'status',
+      in: 'query',
+      schema: { $ref: '#/components/parameters/StatusParam/schema' },
+    };
+    expect(statusOf(parse(outside))).to.be.undefined;
+  });
+
+  it('should infer for a parameter described by content', () => {
+    const parsed = parse({
+      name: 'filter',
+      in: 'query',
+      content: {
+        'application/json': {
+          schema: { allOf: [{ type: 'string' }, { default: 'pending' }] },
+        },
+      },
+    });
+    expect(parsed.query.properties.filter.default).to.equal('pending');
+  });
+
+  it('should infer for query and header parameters only', () => {
+    const schema = { allOf: [{ type: 'string' }, { default: 'pending' }] };
+    const header = parse({ name: 'X-Status', in: 'header', schema });
+    const required = parse({
+      name: 'status',
+      in: 'query',
+      required: true,
+      schema,
+    });
+    const cookie = parse({ name: 'status', in: 'cookie', schema });
+    const pathParam = parse({
+      name: 'status',
+      in: 'path',
+      required: true,
+      schema,
+    });
+    expect(header.headers.properties['x-status'].default).to.equal('pending');
+    expect(statusOf(required)).to.equal('pending');
+    expect(cookie.cookies.properties.status.default).to.be.undefined;
+    expect(pathParam.params.properties.status.default).to.be.undefined;
   });
 });

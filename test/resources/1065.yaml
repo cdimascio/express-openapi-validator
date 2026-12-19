@@ -166,6 +166,26 @@ paths:
       responses:
         '200':
           description: echoes the parsed request
+  /cookies:
+    get:
+      parameters:
+        - name: session
+          in: cookie
+          required: true
+          schema:
+            allOf:
+              - type: string
+              - default: abc
+        - name: theme
+          in: cookie
+          schema:
+            allOf:
+              - type: string
+                enum: [light]
+              - default: dark
+      responses:
+        '200':
+          description: echoes the parsed request
   /invalid-default:
     get:
       parameters:
