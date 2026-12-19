@@ -11,10 +11,44 @@ const PARAM_TYPE = {
 
 type Parameter = OpenAPIV3.ReferenceObject | OpenAPIV3.ParameterObject;
 
-/**
- * A class top arse incoing parameters and populate a list of request fields e.g. id and field types e.g. query
- * whose value must later be parsed as a JSON object, JSON Exploded Object, JSON Array, or JSON Exploded Array
- */
+// OpenAPI 3.0 Reference Objects ignore sibling fields. In 3.1 a schema
+// can add constraints alongside $ref, but nullable is a 3.0-only keyword.
+function parameterSchemas(
+  parameter: OpenAPIV3.ParameterObject,
+  schema: OpenAPIV3.SchemaObject,
+  openapi: string,
+): { validation: object; constraints?: object } {
+  const ref = parameter.schema?.['$ref'];
+  if (!ref) return { validation: schema };
+  if (openapi.startsWith('3.0.')) {
+    return { validation: { $ref: ref, default: schema.default } };
+  }
+
+  const {
+    $ref,
+    nullable,
+    default: defaultValue = schema.default,
+    ...siblings
+  } = parameter.schema as OpenAPIV3.SchemaObject & OpenAPIV3.ReferenceObject;
+  const target = { $ref, default: defaultValue };
+  if (!Object.keys(siblings).length) return { validation: target };
+
+  // Let a typed target coerce once. Ajv would otherwise coerce again in
+  // each alternative, even changing the value delivered to the route.
+  const typed = ['type', 'allOf', 'oneOf', 'anyOf', 'x-eov-type'].some(
+    (key) => schema[key] !== undefined,
+  );
+  if (!typed) return { validation: { ...target, ...siblings } };
+
+  // Unevaluated locations depend on annotations produced by the target.
+  const evaluated =
+    'unevaluatedProperties' in siblings || 'unevaluatedItems' in siblings;
+  return {
+    validation: target,
+    constraints: evaluated ? { $ref, ...siblings } : siblings,
+  };
+}
+
 export class ParametersSchemaParser {
   private _ajv: Ajv;
   private _apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
@@ -27,19 +61,15 @@ export class ParametersSchemaParser {
     this._apiDocs = apiDocs;
   }
 
-  /**
-   * Parse incoing parameters and populate a list of request fields e.g. id and field types e.g. query
-   * whose value must later be parsed as a JSON object, JSON Exploded Object, JSON Array, or JSON Exploded Array
-   * @param path
-   * @param parameters
-   */
   public parse(path: string, parameters: Parameter[] = []) {
-    const resolved: ParametersSchema = {
+    const resolvedParameterSchemas: ParametersSchema = {
       query: {},
       headers: {},
       params: {},
       cookies: {},
     };
+    const constraints: Record<string, { properties: Record<string, object> }> =
+      {};
     const schemas = { query: {}, headers: {}, params: {}, cookies: {} };
 
     parameters.forEach((p) => {
@@ -51,7 +81,7 @@ export class ParametersSchemaParser {
       const { name, schema } = normalizeParameter(this._ajv, parameter);
 
       if (!schemas[reqField].properties) {
-        resolved[reqField] = { properties: {} };
+        resolvedParameterSchemas[reqField] = { properties: {} };
         schemas[reqField] = {
           type: 'object',
           properties: {},
@@ -60,10 +90,13 @@ export class ParametersSchemaParser {
 
       // Keep identified resources in their original location. Ajv reads
       // defaults from the immediate property, while mutation needs the target.
-      resolved[reqField].properties[name] = schema;
-      schemas[reqField].properties[name] = parameter.schema?.['$ref']
-        ? { default: schema.default, ...parameter.schema }
-        : schema;
+      resolvedParameterSchemas[reqField].properties[name] = schema;
+      const parsed = parameterSchemas(parameter, schema, this._apiDocs.openapi);
+      schemas[reqField].properties[name] = parsed.validation;
+      if (parsed.constraints) {
+        constraints[reqField] ??= { properties: {} };
+        constraints[reqField].properties[name] = parsed.constraints;
+      }
       if (reqField === 'query' && parameter.allowEmptyValue) {
         if (!schemas[reqField].allowEmptyValue) {
           schemas[reqField].allowEmptyValue = new Set<string>();
@@ -79,9 +112,12 @@ export class ParametersSchemaParser {
     });
 
     for (const field of Object.keys(schemas)) {
-      resolved[field] = { ...schemas[field], ...resolved[field] };
+      resolvedParameterSchemas[field] = {
+        ...schemas[field],
+        ...resolvedParameterSchemas[field],
+      };
     }
-    return { parameters: schemas, resolved };
+    return { parameters: schemas, resolvedParameterSchemas, constraints };
   }
 
   private validateParameterType(

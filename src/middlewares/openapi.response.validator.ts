@@ -275,7 +275,6 @@ export class ResponseValidator {
             properties: {
               response: schema,
             },
-            components: this.spec.components ?? {},
           },
         };
       }
@@ -288,9 +287,7 @@ export class ResponseValidator {
       }
       for (const contentType of Object.keys(contentTypeSchemas)) {
         const schema = contentTypeSchemas[contentType];
-        schema.paths = this.spec.paths; // add paths for resolution with multi-file
-        schema.components = this.spec.components; // add components for resolution w/ multi-file
-        const validator = compileWrapper(this.ajvBody, schema);
+        const validator = compileWrapper(this.ajvBody, schema, this.spec);
         validators[code] = {
           ...validators[code],
           [contentType]: validator,

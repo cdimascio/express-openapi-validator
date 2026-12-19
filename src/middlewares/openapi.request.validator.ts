@@ -2,7 +2,11 @@ import Ajv, { ValidateFunction } from 'ajv';
 import { NextFunction, Response } from 'express';
 import { routeMatch } from '../framework/openapi.context';
 import { Compilation, compileOnce } from './validator.cache';
-import { compileWrapper, createValidationAjv } from '../framework/ajv';
+import {
+  compileWrapper,
+  createValidationAjv,
+  pendingConversions,
+} from '../framework/ajv';
 import {
   BadRequest,
   BodySchema,
@@ -39,11 +43,12 @@ export class RequestValidator {
   private apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
   private ajv: Ajv;
   private ajvBody: Ajv;
+  private constraintAjv?: Ajv;
   private requestOpts: ValidateRequestOpts = {};
 
   constructor(
     apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
-    options: RequestValidatorOptions = {},
+    private readonly options: RequestValidatorOptions = {},
   ) {
     this.apiDoc = apiDoc;
     // Examples not needed for validation
@@ -114,12 +119,36 @@ export class RequestValidator {
   ) {
     const apiDoc = this.apiDoc;
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
-    const { parameters, resolved } = schemaParser.parse(path, reqSchema.parameters);
+    const { parameters, resolvedParameterSchemas, constraints } =
+      schemaParser.parse(path, reqSchema.parameters);
+    let validateConstraints: ValidateFunction;
+    if (Object.keys(constraints).length) {
+      // Allocate one additional Ajv instance only for 3.1 parameter references
+      // with siblings that need validation after coercion.
+      this.constraintAjv ??= createValidationAjv(
+        apiDoc,
+        {
+          ...this.options,
+          coerceTypes: false,
+          useDefaults: false,
+          removeAdditional: false,
+        },
+        'constraints',
+      );
+      validateConstraints = compileWrapper(
+        this.constraintAjv,
+        { properties: constraints },
+        apiDoc,
+      );
+    }
     const securityQueryParam = Security.queryParam(apiDoc, reqSchema);
-    const validator = new Validator(this.apiDoc, parameters, resolved, body, {
-      general: this.ajv,
-      body: this.ajvBody,
-    });
+    const validator = new Validator(
+      apiDoc,
+      parameters,
+      resolvedParameterSchemas,
+      body,
+      { general: this.ajv, body: this.ajvBody },
+    );
 
     const allowUnknownQueryParameters = !!(
       reqSchema['x-eov-allow-unknown-query-parameters'] ??
@@ -209,17 +238,27 @@ export class RequestValidator {
       );
 
       const validatorBody = discriminatorValidator ?? validator.validatorBody;
+      const conversions: Array<() => void> = validateConstraints ? [] : undefined;
+      if (conversions) data[pendingConversions] = conversions;
       const valid = validator.validatorGeneral(data);
+      const constraintErrors =
+        valid && validateConstraints && !validateConstraints(data)
+          ? validateConstraints.errors
+          : null;
+      if (valid && !constraintErrors && conversions) {
+        for (const apply of conversions) apply();
+      }
       const validBody = validatorBody(
         discriminatorValidator ? data.body : data,
       );
 
-      if (valid && validBody) {
+      if (valid && !constraintErrors && validBody) {
         next();
       } else {
         const errors = augmentAjvErrors(
           []
             .concat(validator.validatorGeneral.errors ?? [])
+            .concat(constraintErrors ?? [])
             .concat(validatorBody.errors ?? []),
         );
         const err = ajvErrorsToValidatorError(400, errors);
@@ -302,7 +341,6 @@ export class RequestValidator {
 }
 
 class Validator {
-  private readonly apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
   readonly schemaGeneral: object;
   readonly schemaBody: object;
   readonly validatorGeneral: ValidateFunction;
@@ -312,31 +350,32 @@ class Validator {
   constructor(
     apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     parametersSchema: ParametersSchema,
-    resolved: ParametersSchema,
+    resolvedParameterSchemas: ParametersSchema,
     bodySchema: BodySchema,
     ajv: {
       general: Ajv;
       body: Ajv;
     },
   ) {
-    this.apiDoc = apiDoc;
     this.schemaGeneral = this._schemaGeneral(parametersSchema);
     this.schemaBody = this._schemaBody(bodySchema);
     this.allSchemaProperties = {
-      ...resolved,
+      ...resolvedParameterSchemas,
       body: (<any>this.schemaBody).properties.body, // body props
     };
     // The middleware cache owns these validators. Registering string keys
     // with Ajv would share a namespace with user-defined schema IDs.
-    this.validatorGeneral = compileWrapper(ajv.general, this.schemaGeneral);
-    this.validatorBody = compileWrapper(ajv.body, this.schemaBody);
+    this.validatorGeneral = compileWrapper(
+      ajv.general,
+      this.schemaGeneral,
+      apiDoc,
+    );
+    this.validatorBody = compileWrapper(ajv.body, this.schemaBody, apiDoc);
   }
 
   private _schemaGeneral(parameters: ParametersSchema): object {
     // $schema: "http://json-schema.org/draft-04/schema#",
     return {
-      paths: this.apiDoc.paths,
-      components: this.apiDoc.components,
       required: ['query', 'headers', 'params'],
       properties: { ...parameters, body: {} },
     };
@@ -347,8 +386,6 @@ class Validator {
     const isBodyBinary = body?.['format'] === 'binary';
     const bodyProps = isBodyBinary ? {} : body;
     const bodySchema = {
-      paths: this.apiDoc.paths,
-      components: this.apiDoc.components,
       properties: {
         query: {},
         headers: {},

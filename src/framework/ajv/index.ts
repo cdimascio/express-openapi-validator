@@ -1,5 +1,3 @@
-import AjvDraft4 from 'ajv-draft-04';
-import Ajv2020 from 'ajv/dist/2020'
 import { DataValidateFunction } from 'ajv/dist/types';
 import ajvType from 'ajv/dist/vocabularies/jtd/type';
 import addFormats from 'ajv-formats';
@@ -8,9 +6,24 @@ import { AjvInstance, OpenAPIV3, Options, SerDes } from '../types';
 import * as traverse from 'json-schema-traverse';
 import { factoryAjv } from './factory';
 
-// The middleware retains the compiled functions. Drop each temporary schema
-// even when compilation fails partway through a request or response table.
-export function compileWrapper(ajv: AjvInstance, schema: object) {
+type Document = OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
+
+// Only operations with a second parameter check need to hold back transformed
+// values. Keep the assignments on this request's validation data.
+export const pendingConversions = Symbol('pendingConversions');
+
+export function compileWrapper(ajv: AjvInstance, schema: object, doc: Document) {
+  // Fragments resolve from the anonymous wrapper. Expose the transformed
+  // document to pointer lookup without re-indexing every path and resource
+  // for each operation. createValidationAjv has already indexed them once.
+  // Local anchors belong to each anonymous root. Ajv needs to discover
+  // them again when compiling a wrapper that can reference those anchors.
+  const localRefs = ajv.schemas['']?.localRefs;
+  const enumerable = !localRefs || Object.keys(localRefs).length > 0;
+  Object.defineProperties(schema, {
+    paths: { value: doc.paths, enumerable },
+    components: { value: doc.components, enumerable },
+  });
   try {
     return ajv.compile(schema);
   } finally {
@@ -23,34 +36,50 @@ interface SerDesSchema extends Partial<SerDes> {
 }
 
 export function createRequestAjv(
-  openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  openApiSpec: Document,
   options: Options = {},
 ): AjvInstance {
+  // Clean before preprocessing clones the response document. Validation
+  // consumes these processed documents and need not walk them again.
+  traverse(openApiSpec, { allKeys: true }, (schema) => {
+    if ('x-stoplight' in schema) delete schema['x-stoplight'];
+  });
   const ajv = createAjv(openApiSpec, options);
   // Preprocessing and multipart lookup also inspect non-schema objects.
   // Only expose schema components for compilation in these consumers.
-  for (const [id, schema] of Object.entries(openApiSpec.components?.schemas ?? {})) {
+  const schemas = openApiSpec.components?.schemas ?? {};
+  for (const [id, schema] of Object.entries(schemas)) {
     ajv.addSchema(schema, `#/components/schemas/${id}`);
   }
   return ajv;
 }
 
 export function createValidationAjv(
-  openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  openApiSpec: Document,
   options: Options,
-  direction: 'request' | 'response',
+  direction: 'request' | 'response' | 'constraints',
 ): AjvInstance {
-  const ajv = createAjv(openApiSpec, options, direction === 'request');
+  const ajv = createAjv(openApiSpec, options, direction !== 'response');
+  if (direction === 'constraints' && options.serDesMap) {
+    // The target validation already ran its deserializers.
+    ajv.removeKeyword('x-eov-req-serdes').addKeyword('x-eov-req-serdes');
+  }
   // Component pointers are fragments of the transformed document. Registering
   // each as a separate root makes nested references relative to the component.
   const { paths, components } = openApiSpec;
+  // Draft-04 treats any "id" along a pointer as a URI, including a schema
+  // named "id" in an OpenAPI dictionary. OpenAPI 3.0 does not support the
+  // draft-04 id keyword. Keep the draft vocabulary and avoid that collision.
+  if (ajv.opts.schemaId === 'id') {
+    ajv.opts.schemaId = '$id';
+  }
   ajv.addSchema({ paths, components }, '');
 
   return ajv;
 }
 
 function createAjv(
-  openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  openApiSpec: Document,
   options: Options = {},
   request = true,
 ): AjvInstance {
@@ -62,13 +91,6 @@ function createAjv(
     addUsedSchema: false,
     formats
   })
-
-  // Clean openApiSpec
-  traverse(openApiSpec, { allKeys: true }, <traverse.Callback>(schema => {
-    if ('x-stoplight' in schema) {
-      delete schema['x-stoplight']
-    }
-  }))
 
   // Formats will overwrite existing validation,
   // so set in order of least->most important.
@@ -114,7 +136,15 @@ function createAjv(
               return true;
             }
             try {
-              ctx.parentData[ctx.parentDataProperty] = sch.deserialize(data);
+              const value = sch.deserialize(data);
+              const pending = ctx.rootData?.[pendingConversions];
+              if (pending) {
+                pending.push(() => {
+                  ctx.parentData[ctx.parentDataProperty] = value;
+                });
+              } else {
+                ctx.parentData[ctx.parentDataProperty] = value;
+              }
             } catch (e) {
               validate.errors = [
                 {
