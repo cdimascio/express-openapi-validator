@@ -1,5 +1,10 @@
 import { OpenAPIV3, ParametersSchema, BadRequest } from '../../framework/types';
-import { dereferenceParameter, normalizeParameter } from './util';
+import {
+  allOfDefault,
+  dereferenceParameter,
+  normalizeParameter,
+  resolveLocalRef,
+} from './util';
 import Ajv from 'ajv';
 
 const PARAM_TYPE = {
@@ -48,7 +53,25 @@ export class ParametersSchemaParser {
         };
       }
 
-      schemas[reqField].properties[name] = schema;
+      let propertySchema = schema;
+      // `normalizeParameter` replaces a `$ref` schema with its target, which
+      // drops a `default` written next to the `$ref` (OpenAPI 3.1). Nothing
+      // is inferred over it.
+      const ownDefault = (parameter.schema as { default?: unknown } | undefined)
+        ?.default;
+      if (
+        parameter.style !== 'deepObject' &&
+        schema.default === undefined &&
+        ownDefault === undefined
+      ) {
+        const inferred = allOfDefault(schema, (ref) =>
+          resolveLocalRef(this._apiDocs, ref),
+        );
+        if (inferred !== undefined) {
+          propertySchema = { ...schema, default: inferred };
+        }
+      }
+      schemas[reqField].properties[name] = propertySchema;
       if (reqField === 'query' && parameter.allowEmptyValue) {
         if (!schemas[reqField].allowEmptyValue) {
           schemas[reqField].allowEmptyValue = new Set<string>();

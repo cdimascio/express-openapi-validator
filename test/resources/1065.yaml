@@ -1,0 +1,257 @@
+openapi: 3.0.4
+info:
+  title: defaults inferred from allOf (#1065)
+  version: 1.0.0
+servers:
+  - url: /v1
+paths:
+  /pets:
+    get:
+      parameters:
+        # The case from the issue.
+        - name: status
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Status'
+              - default: available
+        - name: inline
+          in: query
+          schema:
+            allOf:
+              - type: string
+              - default: inline-default
+        - name: fromRef
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StatusWithDefault'
+        - name: nested
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Wrapped'
+        - name: sameTwice
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StatusWithDefault'
+              - default: pending
+        - name: sameArray
+          in: query
+          schema:
+            allOf:
+              - type: array
+                items:
+                  type: string
+                default: [a, b]
+              - default: [a, b]
+        - name: conflict
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StatusWithDefault'
+              - default: available
+        - name: nestedConflict
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Conflicted'
+              - default: available
+        - name: explicitOverConflict
+          in: query
+          schema:
+            default: sold
+            allOf:
+              - $ref: '#/components/schemas/StatusWithDefault'
+              - default: available
+        - name: explicitOverAgreement
+          in: query
+          schema:
+            default: sold
+            allOf:
+              - $ref: '#/components/schemas/StatusWithDefault'
+              - default: pending
+        - name: nestedExplicit
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Overridden'
+        - name: viaRefParam
+          in: query
+          schema:
+            $ref: '#/components/schemas/StatusAllOf'
+        - name: plain
+          in: query
+          schema:
+            $ref: '#/components/schemas/Status'
+        - name: oneOfDefault
+          in: query
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/StatusWithDefault'
+        - name: flag
+          in: query
+          schema:
+            allOf:
+              - type: boolean
+              - default: true
+        - name: count
+          in: query
+          schema:
+            allOf:
+              - type: integer
+              - default: 5
+        - name: unexploded
+          in: query
+          explode: false
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Status'
+              - default: available
+        - name: viaParameterPointer
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/parameters/StatusParam/schema'
+        - name: anyOfDefault
+          in: query
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/StatusWithDefault'
+        - name: notDefault
+          in: query
+          schema:
+            type: string
+            not:
+              default: pending
+        - name: falseDefault
+          in: query
+          schema:
+            allOf:
+              - type: boolean
+              - default: false
+        - name: zeroDefault
+          in: query
+          schema:
+            allOf:
+              - type: integer
+              - default: 0
+        - name: emptyDefault
+          in: query
+          schema:
+            allOf:
+              - type: string
+              - default: ''
+        - name: rootFalse
+          in: query
+          schema:
+            default: false
+            allOf:
+              - type: boolean
+              - default: true
+        - name: x-status
+          in: header
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Status'
+              - default: available
+      responses:
+        '200':
+          description: echoes the parsed request
+  /param-ref:
+    get:
+      parameters:
+        - $ref: '#/components/parameters/WrappedStatusParam'
+      responses:
+        '200':
+          description: echoes the parsed request
+  /invalid-default:
+    get:
+      parameters:
+        - name: status
+          in: query
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Status'
+              - default: bogus
+      responses:
+        '200':
+          description: echoes the parsed request
+  /deep:
+    get:
+      parameters:
+        - name: deep
+          in: query
+          style: deepObject
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/WrappedObject'
+      responses:
+        '200':
+          description: echoes the parsed request
+  /bodies:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  $ref: '#/components/schemas/StatusAllOf'
+      responses:
+        '200':
+          description: echoes the parsed request
+components:
+  parameters:
+    WrappedStatusParam:
+      name: status
+      in: query
+      schema:
+        allOf:
+          - $ref: '#/components/schemas/WrappedParamSchema'
+    StatusParam:
+      name: status
+      in: query
+      schema:
+        type: string
+        enum: [available, pending, sold]
+        default: pending
+  schemas:
+    Status:
+      type: string
+      enum: [available, pending, sold]
+    StatusWithDefault:
+      type: string
+      enum: [available, pending, sold]
+      default: pending
+    Wrapped:
+      allOf:
+        - $ref: '#/components/schemas/StatusWithDefault'
+    Conflicted:
+      allOf:
+        - default: pending
+        - default: sold
+    Overridden:
+      default: sold
+      allOf:
+        - $ref: '#/components/schemas/StatusWithDefault'
+    StatusAllOf:
+      allOf:
+        - $ref: '#/components/schemas/Status'
+        - default: available
+    WrappedParamSchema:
+      allOf:
+        - $ref: '#/components/parameters/StatusParam/schema'
+    ObjectWithDefault:
+      type: object
+      properties:
+        a:
+          type: integer
+      default:
+        a: 1
+    WrappedObject:
+      allOf:
+        - $ref: '#/components/schemas/ObjectWithDefault'
