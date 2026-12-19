@@ -58,10 +58,16 @@ export class RequestValidator {
 
     this.ajv = createValidationAjv(
       apiDoc,
-      // This should always be true as it handles query params (everything, but the body)
-      // This should always be coerced. Note that coerceTypes = 'array` also operates as true
-      // but also coerces 'array' types
-      !options.coerceTypes ? { ...options, coerceTypes: true } : options,
+      {
+        ...options,
+        // Parameters always coerce, including array coercion when configured.
+        coerceTypes: options.coerceTypes === 'array' ? 'array' : true,
+        // A 3.1 parameter can describe a tuple prefix and its bounds in
+        // separate schemas. Neither pass can require a closed tuple.
+        strictTuples: apiDoc.openapi.startsWith('3.1.')
+          ? false
+          : options.strictTuples,
+      },
       'request',
     );
     this.ajvBody = createValidationAjv(apiDoc, options, 'request');
@@ -130,6 +136,7 @@ export class RequestValidator {
         {
           ...this.options,
           coerceTypes: false,
+          strictTuples: false,
           useDefaults: false,
           removeAdditional: false,
         },

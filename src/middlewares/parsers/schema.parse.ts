@@ -27,6 +27,12 @@ function siblingTypes(ajv: Ajv, target, siblings) {
   ) {
     types.type = type;
   }
+  if (Array.isArray(siblings.prefixItems)) {
+    // Retain the prefix length so items only coerces the remaining entries.
+    types.prefixItems = siblings.prefixItems.map((item, i) =>
+      siblingTypes(ajv, target?.prefixItems?.[i] ?? target?.items, item) ?? {},
+    );
+  }
   if (siblings.items && typeof siblings.items === 'object') {
     const items = siblingTypes(ajv, target?.items, siblings.items);
     if (items) types.items = items;

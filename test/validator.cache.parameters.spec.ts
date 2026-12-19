@@ -260,6 +260,7 @@ describe('referenced parameter validation', () => {
     await api.get('/items?q=3').expect(200, { q: 3 });
     await api.get('/items?q=1').expect(400, /must be >= 2/);
   });
+
   it('coerces items supplied by a referenced sibling schema', async () => {
     const api = client(
       '3.1.0',
@@ -305,5 +306,20 @@ describe('referenced parameter validation', () => {
       { validateRequests: { removeAdditional: 'all' } },
     );
     await api.get('/items?x=3&y=abc').expect(200, { q: { x: 3, y: 'abc' } });
+  });
+
+  it('coerces an open 3.1 tuple without applying items to its prefix', async () => {
+    const api = client(
+      '3.1.0',
+      {
+        prefixItems: [{ type: 'integer', minimum: 2 }],
+        items: { type: 'boolean' },
+      },
+      { Q: { type: 'array' } },
+    );
+    await api.get('/items?q=3').expect(200, { q: [3] });
+    await api.get('/items?q=3&q=false').expect(200, { q: [3, false] });
+    await api.get('/items?q=1').expect(400, /must be >= 2/);
+    await api.get('/items?q=3&q=foo').expect(400, /boolean/);
   });
 });
