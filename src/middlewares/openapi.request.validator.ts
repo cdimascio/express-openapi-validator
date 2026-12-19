@@ -245,6 +245,8 @@ export class RequestValidator {
         valid && validateConstraints && !validateConstraints(data)
           ? validateConstraints.errors
           : null;
+      // Body deserializers must assign directly after the parameter pass.
+      if (conversions) delete data[pendingConversions];
       if (valid && !constraintErrors && conversions) {
         for (const apply of conversions) apply();
       }

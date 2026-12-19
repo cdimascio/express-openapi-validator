@@ -207,14 +207,14 @@ export class OpenApiValidator {
 
     // response middleware
     if (this.options.validateResponses) {
-      const ignored = mung.json((body) => body);
+      const preserveNullAs204 = mung.json((body) => body);
       let resmw;
       middlewares.push(function responseMiddleware(req, res, next) {
         return pContext
           .then(({ responseApiDoc, context }) => {
             // Preserve null-to-204 handling without building an unrelated validator.
             if (!context.requestMetadata.has(routeMatch(req))) {
-              return ignored(req, res, next);
+              return preserveNullAs204(req, res, next);
             }
             resmw = resmw || self.responseValidationMiddleware(responseApiDoc, context);
             return resmw(req, res, next);

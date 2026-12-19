@@ -11,9 +11,46 @@ const PARAM_TYPE = {
 
 type Parameter = OpenAPIV3.ReferenceObject | OpenAPIV3.ParameterObject;
 
+// A type on the container does not coerce its children. Apply explicit
+// sibling types before the target checks limits, without running alternatives
+// twice or changing types already chosen by the target.
+function siblingTypes(ajv: Ajv, target, siblings) {
+  if (!siblings || typeof siblings !== 'object') return;
+  const type =
+    siblings.type ??
+    (siblings.$ref && ajv.getSchema(siblings.$ref)?.schema?.['type']);
+  const types: Record<string, unknown> = {};
+  if (
+    type &&
+    (!target?.type || Array.isArray(target.type)) &&
+    !target?.['x-eov-type']
+  ) {
+    types.type = type;
+  }
+  if (siblings.items && typeof siblings.items === 'object') {
+    const items = siblingTypes(ajv, target?.items, siblings.items);
+    if (items) types.items = items;
+  }
+  if (siblings.properties) {
+    const properties = Object.create(null);
+    for (const [key, schema] of Object.entries(siblings.properties)) {
+      const child = siblingTypes(ajv, target?.properties?.[key], schema);
+      if (child) properties[key] = child;
+    }
+    if (Object.keys(properties).length) {
+      types.properties = properties;
+      // Only the full schema can decide which properties are additional.
+      if (ajv.opts.removeAdditional === 'all')
+        types.patternProperties = { '.*': {} };
+    }
+  }
+  return Object.keys(types).length ? types : undefined;
+}
+
 // OpenAPI 3.0 Reference Objects ignore sibling fields. In 3.1 a schema
 // can add constraints alongside $ref, but nullable is a 3.0-only keyword.
 function parameterSchemas(
+  ajv: Ajv,
   parameter: OpenAPIV3.ParameterObject,
   schema: OpenAPIV3.SchemaObject,
   openapi: string,
@@ -40,11 +77,14 @@ function parameterSchemas(
   );
   if (!typed) return { validation: { ...target, ...siblings } };
 
+  const types = siblingTypes(ajv, schema, siblings);
   // Unevaluated locations depend on annotations produced by the target.
   const evaluated =
     'unevaluatedProperties' in siblings || 'unevaluatedItems' in siblings;
   return {
-    validation: target,
+    validation: types
+      ? { default: defaultValue, allOf: [types, { $ref }] }
+      : target,
     constraints: evaluated ? { $ref, ...siblings } : siblings,
   };
 }
@@ -90,8 +130,16 @@ export class ParametersSchemaParser {
 
       // Keep identified resources in their original location. Ajv reads
       // defaults from the immediate property, while mutation needs the target.
-      resolvedParameterSchemas[reqField].properties[name] = schema;
-      const parsed = parameterSchemas(parameter, schema, this._apiDocs.openapi);
+      const parsed = parameterSchemas(
+        this._ajv,
+        parameter,
+        schema,
+        this._apiDocs.openapi,
+      );
+      const properties = parsed.constraints?.['properties'];
+      resolvedParameterSchemas[reqField].properties[name] = properties
+        ? { ...schema, properties: { ...schema.properties, ...properties } }
+        : schema;
       schemas[reqField].properties[name] = parsed.validation;
       if (parsed.constraints) {
         constraints[reqField] ??= { properties: {} };

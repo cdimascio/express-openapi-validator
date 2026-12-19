@@ -16,19 +16,26 @@ export function compileWrapper(ajv: AjvInstance, schema: object, doc: Document) 
   // Fragments resolve from the anonymous wrapper. Expose the transformed
   // document to pointer lookup without re-indexing every path and resource
   // for each operation. createValidationAjv has already indexed them once.
-  // Local anchors belong to each anonymous root. Ajv needs to discover
-  // them again when compiling a wrapper that can reference those anchors.
-  const localRefs = ajv.schemas['']?.localRefs;
-  const enumerable = !localRefs || Object.keys(localRefs).length > 0;
-  Object.defineProperties(schema, {
-    paths: { value: doc.paths, enumerable },
-    components: { value: doc.components, enumerable },
-  });
+  exposeDocument(schema, doc);
+  const root = ajv.schemas[''];
+  if (root?.localRefs) {
+    Object.defineProperties(schema, {
+      anchors: { value: root.localRefs },
+      $defs: { value: root.schema['$defs'] },
+    });
+  }
   try {
     return ajv.compile(schema);
   } finally {
     ajv.removeSchema(schema);
   }
+}
+
+function exposeDocument(root: object, doc: Document) {
+  Object.defineProperties(root, {
+    paths: { value: doc.paths },
+    components: { value: doc.components },
+  });
 }
 
 interface SerDesSchema extends Partial<SerDes> {
@@ -66,16 +73,55 @@ export function createValidationAjv(
   }
   // Component pointers are fragments of the transformed document. Registering
   // each as a separate root makes nested references relative to the component.
-  const { paths, components } = openApiSpec;
-  // Draft-04 treats any "id" along a pointer as a URI, including a schema
-  // named "id" in an OpenAPI dictionary. OpenAPI 3.0 does not support the
-  // draft-04 id keyword. Keep the draft vocabulary and avoid that collision.
   if (ajv.opts.schemaId === 'id') {
+    // OpenAPI 3.0 has no schema identifiers. A dictionary entry named id
+    // is not a URI, and examples and extensions can contain arbitrary $id data.
     ajv.opts.schemaId = '$id';
+    const root = {};
+    exposeDocument(root, openApiSpec);
+    ajv.addSchema(root, '');
+  } else {
+    indexDocument(ajv, openApiSpec);
   }
-  ajv.addSchema({ paths, components }, '');
 
   return ajv;
+}
+
+function indexDocument(ajv: AjvInstance, doc: Document) {
+  // Index Schema Objects, not arbitrary examples and vendor data. Use a
+  // schema map so names like "default" are never treated as keywords.
+  const { schemas, ...components } = doc.components ?? {};
+  const resources = new Set<object>(Object.values(schemas ?? {}));
+  const seen = new Set<object>();
+  function collect(container: object) {
+    if (seen.has(container)) return;
+    seen.add(container);
+    for (const [key, value] of Object.entries(container)) {
+      if (!value || typeof value !== 'object') continue;
+      if (key === 'schema') resources.add(value);
+      else if (key !== 'example' && key !== 'examples' && !key.startsWith('x-')) {
+        collect(value);
+      }
+    }
+  }
+  collect(components);
+  if (doc.paths) collect(doc.paths);
+  const $defs: Record<number, object> = {};
+  let index = 0;
+  for (const resource of resources) $defs[index++] = resource;
+  const root = { $defs };
+  exposeDocument(root, doc);
+  ajv.addSchema(root, '');
+
+  // Promote document-local anchors to pointer aliases once, so that each
+  // anonymous operation wrapper can resolve them without walking the document.
+  const local = ajv.schemas[''].localRefs;
+  if (local) {
+    Object.defineProperty(root, 'anchors', { value: local });
+    for (const ref of Object.keys(local)) {
+      ajv.refs[ref] = '#/anchors/' + encodeURIComponent(ref);
+    }
+  }
 }
 
 function createAjv(
