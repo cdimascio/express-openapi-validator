@@ -103,7 +103,9 @@ export class RequestParameterMutator {
 
         if (style === 'form' && explode) {
           this.parseJsonAndMutateRequest(req, parameter.in, name);
-          this.handleFormExplode(req, name, <SchemaObject>schema, parameter);
+          // The parser also includes properties contributed by 3.1 $ref siblings.
+          const resolved = this.parsedSchema.query?.['properties']?.[name] ?? schema;
+          this.handleFormExplode(req, name, resolved, parameter);
         } else if (style === 'deepObject') {
           this.handleDeepObject(req, queryString, name, schema);
         } else if (style === 'form' && !explode && schema.type === 'object') {

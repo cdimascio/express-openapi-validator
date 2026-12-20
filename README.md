@@ -44,6 +44,14 @@
 npm install express-openapi-validator
 ```
 
+### Upgrading from 5.7.2 or earlier
+
+Request parameters that reference a nested schema such as `#/components/schemas/Thing/properties/qty` now consistently use that schema, including on the first request. If `qty` is an integer with a minimum of 2, `?q=1` now returns HTTP 400 even where it previously passed. With default coercion, `?q=3` reaches the handler as the number `3`. Check clients that send values outside the referenced constraints.
+
+OpenAPI 3.0 ignores fields alongside a parameter schema's `$ref`. In OpenAPI 3.1, constraints alongside `$ref` now apply to the referenced value. For example, a sibling `minimum: 5` can reject `?q=3` even when the referenced integer allows it. An explicit sibling default takes precedence over the target's default.
+
+Treat `req.openapi.serial` as an opaque number. Middleware now uses negative serials to prevent older response hooks from claiming requests during a partial upgrade. Separate installations can still issue the same serial.
+
 ## Usage
 
 1. Require/import the openapi validator

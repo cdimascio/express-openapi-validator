@@ -1,6 +1,6 @@
 import type { ErrorObject } from 'ajv-draft-04';
 import { Request } from 'express';
-import { AjvInstance, ValidationError } from '../framework/types';
+import { ValidationError } from '../framework/types';
 
 export class ContentType {
   public readonly mediaType: string = null;
@@ -28,8 +28,31 @@ export class ContentType {
       this.isWildCard = RegExp(/^[a-z]+\/\*$/).test(contentType);
     }
   }
+  private static readonly json = ContentType.fixed('application/json');
+  private static readonly jsonUtf8 = ContentType.fixed(
+    'application/json; charset=utf-8',
+  );
+  private normalized?: string;
+
+  // Precompute only these fixed headers. Never retain arbitrary request values.
+  private static fixed(header: string): ContentType {
+    const type = new ContentType(header);
+    type.normalized = type.normalize();
+    Object.freeze(type.parameters);
+    Object.freeze(type);
+    return type;
+  }
+
   public static from(req: Request): ContentType {
-    return new ContentType(req.headers['content-type']);
+    const header = req.headers['content-type'];
+    if (header === 'application/json') return ContentType.json;
+    if (
+      header === 'application/json; charset=utf-8' ||
+      header === 'application/json; charset=UTF-8' ||
+      header === 'application/json;charset=utf-8' ||
+      header === 'application/json;charset=UTF-8'
+    ) return ContentType.jsonUtf8;
+    return new ContentType(header);
   }
 
   public static fromString(type: string): ContentType {
@@ -49,7 +72,9 @@ export class ContentType {
     return types;
   }
 
-  public normalize(excludeParams: string[] = ['boundary']): string {
+  public normalize(excludeParams?: string[]): string {
+    if (!excludeParams && this.normalized) return this.normalized;
+    excludeParams ??= ['boundary'];
     let parameters = '';
     Object.keys(this.parameters)
       .sort()
@@ -173,21 +198,3 @@ export const zipObject = (keys, values) =>
     acc[key] = values[idx]
     return acc
   }, {})
-
-/**
- * Tries to fetch a schema from ajv instance by the provided key otherwise adds (and
- * compiles) the schema under provided key. We provide a key to avoid ajv library
- * using the whole schema as a cache key, leading to a lot of unnecessary memory
- * usage - this is not recommended by the library either:
- * https://ajv.js.org/guide/managing-schemas.html#cache-key-schema-vs-key-vs-id
- *
- * @param ajvCacheKey - Key which will be used for ajv cache
- */
-export function useAjvCache(ajv: AjvInstance, schema: object, ajvCacheKey: string) {
-  let validator = ajv.getSchema(ajvCacheKey);
-  if (!validator) {
-    ajv.addSchema(schema, ajvCacheKey);
-    validator = ajv.getSchema(ajvCacheKey);
-  }
-  return validator
-}

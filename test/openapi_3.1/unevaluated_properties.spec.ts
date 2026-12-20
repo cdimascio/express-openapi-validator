@@ -42,4 +42,19 @@ describe('Unevaluated Properties in requests', () => {
       .send({ request: '123' })
       .expect(204);
   });
+
+  it('enforces the selected schema when media types alternate on a warm cache', async () => {
+    const post = (type: string, additionalProperty: unknown = '321') =>
+      request(app)
+        .post(`${app.basePath}/entity`)
+        .set('Content-Type', type)
+        .send({ request: '123', additionalProperty });
+
+    await post('application/json; version=2').expect(204);
+    await post('application/json; profile=one').expect(400);
+    await post('application/json; version=2').expect(204);
+    await post('application/json; profile=two').expect(400);
+    await post('application/json; version=2', null).expect(204);
+    await post('application/json; version=2', 123).expect(400);
+  });
 });

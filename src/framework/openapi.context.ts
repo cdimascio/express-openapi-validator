@@ -1,5 +1,13 @@
-import { OpenAPIV3 } from './types';
+import { OpenAPIV3, OpenApiRequest, OpenApiRequestMetadata } from './types';
 import { Spec, RouteMetadata } from './openapi.spec.loader';
+
+// Installed copies must agree on the last match, even if their serials collide.
+// Keep it separate from public metadata that application hooks can copy.
+const matchKey = Symbol.for('express-openapi-validator.routeMatch');
+
+export function routeMatch(req: OpenApiRequest): OpenApiRequestMetadata {
+  return req[matchKey];
+}
 
 export interface RoutePair {
   expressRoute: string;
@@ -13,6 +21,8 @@ export class OpenApiContext {
   public readonly ignoreUndocumented: boolean;
   public readonly useRequestUrl: boolean;
   public readonly serial: number;
+  // Serial numbers can repeat across separately installed copies of the library.
+  public readonly requestMetadata = new WeakSet<OpenApiRequestMetadata>();
   private readonly basePaths: string[];
   private readonly ignorePaths: RegExp | Function;
 
@@ -29,7 +39,15 @@ export class OpenApiContext {
     this.ignoreUndocumented = ignoreUndocumented;
     this.buildRouteMaps(spec.routes);
     this.useRequestUrl = useRequestUrl;
-    this.serial = spec.serial;
+    // 5.7.2 installs serial-only response hooks even on ignored routes.
+    // Keep public matches outside its positive range. Current installations
+    // can still share a serial, so ownership also requires the saved match.
+    this.serial = -spec.serial;
+  }
+
+  public recordMatch(req: OpenApiRequest, match: OpenApiRequestMetadata) {
+    req[matchKey] = match;
+    this.requestMetadata.add(match);
   }
 
   public isManagedRoute(path: string): boolean {

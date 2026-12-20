@@ -1,88 +1,90 @@
 import { ContentType } from '../util';
-
 import {
   OpenAPIV3,
   BodySchema,
   UnsupportedMediaType,
 } from '../../framework/types';
 
+export interface BodySelection {
+  schema: BodySchema;
+}
+
+interface Declaration extends BodySelection {
+  order: number;
+}
+
 export class BodySchemaParser {
-  constructor() {
+  // A missing body still needs the parameter validator for this operation.
+  private readonly noBody: BodySelection = { schema: {} };
+  private readonly exact = new Map<string, Declaration>();
+  private readonly utf8Aliases = new Map<string, Declaration>();
+  private readonly wildcards = new Map<string, BodySelection>();
+  private readonly fallback?: BodySelection;
+  private readonly hasContent: boolean;
+  private readonly optional: boolean;
+
+  constructor(operation: OpenAPIV3.OperationObject) {
+    const body = operation.requestBody as OpenAPIV3.RequestBodyObject;
+    this.optional = body?.required === false;
+    this.hasContent = !!body?.content;
+    if (!this.hasContent) return;
+    let order = 0;
+    for (const [type, media] of Object.entries(body.content)) {
+      const ct = ContentType.fromString(type);
+      const name = ct.normalize();
+      const entry = { schema: media.schema ?? {}, order: order++ };
+      // Normalization can collapse multiple declarations. The first wins.
+      if (!this.exact.has(name)) this.exact.set(name, entry);
+      if (ct.parameters.charset === 'utf-8') {
+        const alias = ct.normalize(['boundary', 'charset']);
+        if (!this.utf8Aliases.has(alias)) this.utf8Aliases.set(alias, entry);
+      }
+      // Index application/* by application to avoid building keys per request.
+      if (ct.isWildCard) this.wildcards.set(type.slice(0, -2), entry);
+      if (type === '*/*') this.fallback = entry;
+    }
+
+    // A UTF-8 request falls back to plain JSON only in the absence of an
+    // explicit UTF-8 declaration. Both keys then share one compiled handler.
+    const json = this.exact.get('application/json');
+    const utf8 = 'application/json; charset=utf-8';
+    if (json && !this.exact.has(utf8)) this.exact.set(utf8, json);
   }
-  public parse(
-    path: string,
-    pathSchema: OpenAPIV3.OperationObject,
-    contentType: ContentType,
-  ): BodySchema {
-    // The schema.preprocessor will have dereferenced the RequestBodyObject
-    // thus we can assume a RequestBodyObject, not a ReferenceObject
-    const requestBody = <OpenAPIV3.RequestBodyObject>pathSchema.requestBody;
-    if (requestBody?.hasOwnProperty('content')) {
-      return this.toSchema(path, contentType, requestBody);
+
+  public parse(path: string, contentType: ContentType): BodySelection {
+    if (!this.hasContent) return this.noBody;
+    const normalized = contentType.normalize();
+    const exact = this.exact.get(normalized);
+    if (exact) return exact;
+    // Without parameters or UTF-8 aliases, the exact lookup already covered
+    // all equivalents. Otherwise prefer the earliest matching declaration.
+    if (
+      contentType.mediaType &&
+      (normalized !== contentType.mediaType || this.utf8Aliases.size)
+    ) {
+      const generic = this.exact.get(contentType.mediaType);
+      const alias =
+        !contentType.parameters.charset && this.utf8Aliases.get(normalized);
+      if (alias && (!generic || alias.order < generic.order)) return alias;
+      if (generic) return generic;
     }
-    return {};
-  }
-
-  private toSchema(
-    path: string,
-    contentType: ContentType,
-    requestBody: OpenAPIV3.RequestBodyObject,
-  ): BodySchema {
-    if (!requestBody?.content) return {};
-
-    let content = null;
-    let requestBodyTypes = Object.keys(requestBody.content);
-    for (const type of requestBodyTypes) {
-      let openApiContentType = ContentType.fromString(type);
-      if (contentType.normalize() == openApiContentType.normalize()) {
-        content = requestBody.content[type];
-        break;
+    if (this.wildcards.size && normalized) {
+      const slash = normalized.indexOf('/');
+      if (slash > 0 && slash < normalized.length - 1) {
+        const wildcard = this.wildcards.get(normalized.slice(0, slash));
+        if (wildcard) return wildcard;
       }
     }
+    if (this.fallback) return this.fallback;
 
-    if (!content) {
-      const equivalentContentTypes = contentType.equivalents();
-      for (const type of requestBodyTypes) {
-        let openApiContentType = ContentType.fromString(type);
-        if (equivalentContentTypes.find((type2) => openApiContentType.normalize() === type2.normalize())) {
-          content = requestBody.content[type];
-          break;
-        }
-      }
-    }
-
-    if (!content) {
-      for (const requestContentType of Object.keys(requestBody.content)
-        .sort()
-        .reverse()) {
-        if (requestContentType === '*/*') {
-          content = requestBody.content[requestContentType];
-          break;
-        }
-
-        if (!new RegExp(/^[a-z]+\/\*$/).test(requestContentType)) continue; // not a wildcard of type application/*
-
-        const [type] = requestContentType.split('/', 1);
-
-        if (new RegExp(`^${type}\/.+$`).test(contentType.normalize())) {
-          content = requestBody.content[requestContentType];
-          break;
-        }
-      }
-    }
-
-    if (!content) {
-      // check if required is false, if so allow request when no content type is supplied
-      const contentNotProvided = contentType.normalize() === 'not_provided';
-      if ((contentType.normalize() === undefined || contentNotProvided) && requestBody.required === false) {
-        return {};
-      }
-      const msg =
-        contentNotProvided
-          ? 'media type not specified'
-          : `unsupported media type ${contentType.normalize()}`;
-      throw new UnsupportedMediaType({ path: path, message: msg });
-    }
-    return content.schema ?? {};
+    const missing = normalized === 'not_provided';
+    if ((normalized === undefined || missing) && this.optional)
+      return this.noBody;
+    throw new UnsupportedMediaType({
+      path,
+      message: missing
+        ? 'media type not specified'
+        : `unsupported media type ${normalized}`,
+    });
   }
 }
