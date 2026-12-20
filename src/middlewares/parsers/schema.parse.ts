@@ -84,6 +84,19 @@ function parameterSchemas(
   if (!typed) return { validation: { ...target, ...siblings } };
 
   const types = siblingTypes(ajv, schema, siblings);
+  // A later anyOf branch can coerce a number back to a string. Coerce
+  // the explicit numeric type once, then check every constraint without
+  // coercion so branch order cannot change the value or bypass a limit.
+  if (
+    'anyOf' in schema &&
+    (types?.type === 'integer' || types?.type === 'number')
+  ) {
+    return {
+      validation: { type: types.type, default: defaultValue },
+      constraints: { $ref, ...siblings },
+    };
+  }
+
   // Unevaluated locations depend on annotations produced by the target.
   const evaluated =
     'unevaluatedProperties' in siblings || 'unevaluatedItems' in siblings;
