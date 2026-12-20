@@ -300,6 +300,61 @@ describe('referenced parameter validation', () => {
     }
   }
 
+  for (const { type, branch, value, expected, target } of [
+    { type: 'boolean', branch: 'boolean', value: 'true', expected: true },
+    { type: 'string', branch: 'integer', value: '003', expected: '003' },
+    { type: ['integer', 'null'], branch: 'integer', value: '003', expected: 3 },
+    {
+      type: 'number',
+      branch: 'integer',
+      value: '003',
+      expected: 3,
+      target: 'number',
+    },
+  ]) {
+    it(`preserves the explicit 3.1 ${type} type across anyOf branch orders`, async () => {
+      const branches = [{ type: branch }, { type: 'string' }];
+      for (const anyOf of [branches, [...branches].reverse()]) {
+        const api = client(
+          '3.1.0',
+          { type },
+          {
+            Q: { ...(target && { type: target }), anyOf },
+          },
+        );
+        await api.get('/items?q=' + value).expect(200, { q: expected });
+      }
+    });
+  }
+
+  for (const first of ['integer', 'string']) {
+    const branches = [{ type: 'integer', minimum: 2 }, { type: 'string' }];
+    const anyOf = first === 'integer' ? branches : branches.reverse();
+    it(`narrows referenced anyOf items with ${first} first`, async () => {
+      const api = client(
+        '3.1.0',
+        { items: { type: 'integer' } },
+        {
+          Q: { type: 'array', items: { anyOf } },
+        },
+      );
+      await api.get('/items?q=3&q=4').expect(200, { q: [3, 4] });
+      await api.get('/items?q=1&q=4').expect(400, /must be >= 2/);
+    });
+
+    it(`narrows a referenced anyOf property with ${first} first`, async () => {
+      const api = client(
+        '3.1.0',
+        { properties: { x: { type: 'integer' } } },
+        {
+          Q: { type: 'object', properties: { x: { anyOf } } },
+        },
+      );
+      await api.get('/items?x=3').expect(200, { q: { x: 3 } });
+      await api.get('/items?x=1').expect(400, /must be >= 2/);
+    });
+  }
+
   it('coerces a sibling narrowing a 3.1 union', async () => {
     const api = client(
       '3.1.0',
