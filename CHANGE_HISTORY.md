@@ -1,3 +1,14 @@
+##  (2026-12-20)
+
+* fix: restore wildcard path parameters before filename extensions (#1302) ([5b0e390](https://github.com/cdimascio/express-openapi-validator/commit/5b0e390)), closes [#1302](https://github.com/cdimascio/express-openapi-validator/issues/1302)
+* v5.7.2 ([0594369](https://github.com/cdimascio/express-openapi-validator/commit/0594369))
+* v5.8.0 (#1301) ([a4e380d](https://github.com/cdimascio/express-openapi-validator/commit/a4e380d)), closes [#1301](https://github.com/cdimascio/express-openapi-validator/issues/1301)
+* perf: bound validation caches by operation and declared media type (#1291) ([fb2ae6c](https://github.com/cdimascio/express-openapi-validator/commit/fb2ae6c)), closes [#1291](https://github.com/cdimascio/express-openapi-validator/issues/1291)
+* perf: reuse compiled route matchers per middleware and routing configuration (#1290) ([6fa9cb0](https://github.com/cdimascio/express-openapi-validator/commit/6fa9cb0)), closes [#1290](https://github.com/cdimascio/express-openapi-validator/issues/1290)
+* docs: record 20-route HTTP benchmark for matcher reuse (#1292) ([42c5417](https://github.com/cdimascio/express-openapi-validator/commit/42c5417)), closes [#1292](https://github.com/cdimascio/express-openapi-validator/issues/1292)
+
+
+
 ## 5.8.0 (2026-12-19)
 
 * perf: bound validation caches by operation and declared media type (#1291) ([fb2ae6c](https://github.com/cdimascio/express-openapi-validator/commit/fb2ae6c))
