@@ -53,6 +53,53 @@ function siblingTypes(ajv: Ajv, target, siblings) {
   return Object.keys(types).length ? types : undefined;
 }
 
+// Ajv can re-coerce a scalar in each anyOf branch, even stripping
+// leading zeros from strings. Coerce a single explicit scalar type once
+// and check the entire reference and its siblings without coercion.
+function narrowedScalar(target, sibling) {
+  const type = sibling?.type;
+  if (!type || !target?.anyOf || target['x-eov-req-serdes']) return;
+  const scalar = Array.isArray(type) ? type.filter((t) => t !== 'null') : [type];
+  if (
+    scalar.length === 1 &&
+    ['integer', 'number', 'boolean', 'string'].includes(scalar[0]) &&
+    target.anyOf.every((branch) => branch?.type && !branch['x-eov-req-serdes'])
+  ) {
+    return { type };
+  }
+}
+
+// Only bypass the coercing reference for simple containers whose every
+// value is narrowed. Leave defaults, transforms and mixed shapes alone.
+function narrowedAnyOf(target, sibling) {
+  if (target.anyOf) return narrowedScalar(target, sibling);
+  if (
+    target.type === 'array' &&
+    sibling.items &&
+    Object.keys(target).every((key) => key === 'type' || key === 'items')
+  ) {
+    const items = narrowedScalar(target.items, sibling.items);
+    if (items) return { type: 'array', items };
+  }
+  if (
+    target.type === 'object' &&
+    target.properties &&
+    sibling.properties &&
+    Object.keys(target).every((key) => key === 'type' || key === 'properties')
+  ) {
+    const keys = Object.keys(target.properties);
+    if (!keys.length || keys.length !== Object.keys(sibling.properties).length) return;
+    const properties = Object.create(null);
+    for (const key of keys) {
+      const child = target.properties[key];
+      const narrowed = narrowedScalar(child, sibling.properties[key]);
+      if (!narrowed || child.default !== undefined) return;
+      properties[key] = narrowed;
+    }
+    return { type: 'object', properties };
+  }
+}
+
 // OpenAPI 3.0 Reference Objects ignore sibling fields. In 3.1 a schema
 // can add constraints alongside $ref, but nullable is a 3.0-only keyword.
 function parameterSchemas(
@@ -83,20 +130,15 @@ function parameterSchemas(
   );
   if (!typed) return { validation: { ...target, ...siblings } };
 
-  const types = siblingTypes(ajv, schema, siblings);
-  // A later anyOf branch can coerce a number back to a string. Coerce
-  // the explicit numeric type once, then check every constraint without
-  // coercion so branch order cannot change the value or bypass a limit.
-  if (
-    'anyOf' in schema &&
-    (types?.type === 'integer' || types?.type === 'number')
-  ) {
+  const coercion = narrowedAnyOf(schema, siblings);
+  if (coercion) {
     return {
-      validation: { type: types.type, default: defaultValue },
+      validation: { ...coercion, default: defaultValue },
       constraints: { $ref, ...siblings },
     };
   }
 
+  const types = siblingTypes(ajv, schema, siblings);
   // Unevaluated locations depend on annotations produced by the target.
   const evaluated =
     'unevaluatedProperties' in siblings || 'unevaluatedItems' in siblings;
