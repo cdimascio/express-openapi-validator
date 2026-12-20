@@ -23,6 +23,6 @@ export class AppModule implements NestModule {
           validateFormats: 'full',
         }),
       )
-      .forRoutes('*');
+      .forRoutes('{*path}');
   }
 }

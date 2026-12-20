@@ -4,13 +4,15 @@ multi file spec example with express-openapi-validator
 
 ## Install
 
+Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+
 ```shell
-npm run deps && npm i
+npm run deps && npm ci
 ```
 
 ## Run
 
-From this `6-multi-file-spec` directory, run:
+From `6-multi-file-spec`, run
 
 ```shell
 npm start

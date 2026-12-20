@@ -10,7 +10,7 @@ export default {
   },
   'pets#pet': (req, res) => {
     const pet = pets.findById(req.params.id);
-    pet ? res.json(pet) : res.status(404).json({ message: 'not found' });
+    pet ? res.json(pet) : res.status(404).json({ code: 404, message: 'not found' });
   },
   'pets#delete': (req, res) => {
     pets.delete(req.params.id);

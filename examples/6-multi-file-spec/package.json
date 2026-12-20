@@ -1,22 +1,16 @@
 {
-  "name": "example",
+  "name": "6-multi-file-spec-example",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "start": "node app.js",
-    "deps": "cd ../../ && npm i && npm run compile",
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
+  "private": true,
   "license": "MIT",
-  "dependencies": {
-    "express-openapi-validator": "^5.3.7",
-    "morgan": "^1.10.0"
+  "scripts": {
+    "deps": "npm ci --prefix ../.. && npm run compile --prefix ../..",
+    "start": "node app.js",
+    "dev": "node --watch app.js"
   },
-  "devDependencies": {
-    "nodemon": "^2.0.4",
-    "prettier": "^2.1.1"
+  "dependencies": {
+    "express": "^5.2.1",
+    "express-openapi-validator": "file:../..",
+    "morgan": "^1.12.1"
   }
 }

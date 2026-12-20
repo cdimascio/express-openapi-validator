@@ -9,34 +9,29 @@
     "url": "https://github.com/cdimascio/express-openapi-validator.git"
   },
   "scripts": {
-    "build": "npm run build:clean && npm run build:assets && nest build",
-    "build:assets": "shx cp src/api.yaml dist/",
-    "build:clean": "shx rm -rf dist/ && shx mkdir dist/",
+    "deps": "npm ci --prefix ../.. && npm run compile --prefix ../..",
+    "build": "tsc && node -e \"require('node:fs').copyFileSync('src/api.yaml', 'dist/api.yaml')\"",
     "start": "npm run start:dev",
-    "start:dev": "npm run build:clean && npm run build:assets && nest start --watch",
-    "start:prod": "nest start",
-    "test": "jest"
+    "start:dev": "node --watch -r ts-node/register src/main.ts",
+    "start:prod": "node dist/main.js",
+    "test": "node --test -r ts-node/register src/modules/ping/ping.controller.spec.ts"
   },
   "dependencies": {
-    "@nestjs/common": "^10.4.16",
+    "@nestjs/common": "^11.0.16",
     "@nestjs/core": "^11.1.28",
     "@nestjs/platform-express": "^11.1.28",
-    "express-openapi-validator": "^4.13.2",
+    "express-openapi-validator": "file:../..",
     "reflect-metadata": "^0.1.13",
-    "shx": "^0.3.3"
+    "rxjs": "^7.8.1"
   },
   "devDependencies": {
-    "@eslint/js": "^9.14.0",
-    "eslint": "^9.14.0",
-    "globals": "^15.12.0",
-    "@nestjs/cli": "^10.4.5",
     "@nestjs/testing": "^11.1.28",
-    "@types/jest": "^27.0.2",
-    "@types/supertest": "^2.0.11",
-    "jest": "^27.2.5",
-    "supertest": "^6.1.6",
-    "ts-jest": "^27.0.5",
-    "ts-node": "^10.2.1",
-    "typescript": "^4.4.3"
-  }
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.0.0",
+    "@types/supertest": "^6.0.3",
+    "supertest": "^7.2.2",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.9.3"
+  },
+  "private": true
 }

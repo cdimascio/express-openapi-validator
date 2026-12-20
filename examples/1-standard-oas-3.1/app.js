@@ -28,19 +28,12 @@ app.use(
 
 const pets = new Pets();
 // 3. Add routes
-app.get('/v1/ping', function (req, res, next) {
-  res.send('pong');
-});
 app.get('/v1/pets', function (req, res, next) {
   res.json(pets.findAll(req.query));
 });
 
 app.post('/v1/pets', function (req, res, next) {
   res.status(201).json(pets.create(req.body));
-});
-
-app.delete('/v1/pets/:id', function (req, res, next) {
-  res.json(pets.delete(req.params.id));
 });
 
 app.get('/v1/pets/:id', function (req, res, next) {

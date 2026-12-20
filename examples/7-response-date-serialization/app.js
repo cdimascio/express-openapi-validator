@@ -23,9 +23,6 @@ app.use(
   }),
 );
 // 3. Add routes
-app.get('/v1/ping', function (req, res, next) {
-  res.send('pong');
-});
 
 app.get('/v1/date-time', function (req, res, next) {
   res.json({

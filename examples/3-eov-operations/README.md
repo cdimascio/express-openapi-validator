@@ -4,13 +4,15 @@ example using express-openapi-validator with auto-wiring via `operationHandlers`
 
 ## Install
 
+Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+
 ```shell
-npm run deps && npm i
+npm run deps && npm ci
 ```
 
 ## Run
 
-From this `2-eov-operations` directory, run:
+From `3-eov-operations`, run
 
 ```shell
 npm start
