@@ -4,13 +4,16 @@ permissions:
   contents: read
 jobs:
   parser:
+    strategy:
+      matrix:
+        node: [20, 22, 24]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-      - run: npm install --package-lock-only --ignore-scripts && git diff package-lock.json
+          node-version: ${{ matrix.node }}
+      - run: npm audit --omit=dev || true
       - run: npm ci
       - run: npm run compile:release
       - run: node --input-type=module -e "import { middleware } from './dist/index.js'; if (typeof middleware !== 'function') process.exit(1)"
