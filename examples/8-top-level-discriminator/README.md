@@ -4,13 +4,15 @@ This example demonstrates top level discriminators using `oneOf`
 
 ## Install
 
+Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+
 ```shell
-npm run deps && npm i
+npm run deps && npm ci
 ```
 
 ## Run
 
-From this `7-schema-object-mapper` directory, run:
+From `8-top-level-discriminator`, run
 
 ```shell
 npm start

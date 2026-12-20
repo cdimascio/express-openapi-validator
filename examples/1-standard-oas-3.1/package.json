@@ -1,20 +1,16 @@
 {
-  "name": "example",
+  "name": "1-standard-oas-3.1-example",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "start": "node app.js",
-    "deps": "cd ../../ && npm i && npm run compile",
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
+  "private": true,
   "license": "MIT",
-  "dependencies": {
-    "express-openapi-validator": "file:../../dist/index.js"
+  "scripts": {
+    "deps": "npm ci --prefix ../.. && npm run compile --prefix ../..",
+    "start": "node app.js",
+    "dev": "node --watch app.js"
   },
-  "devDependencies": {
-    "nodemon": "^2.0.22"
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "express-openapi-validator": "file:../.."
   }
 }

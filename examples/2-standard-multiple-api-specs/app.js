@@ -5,7 +5,7 @@ const http = require('http');
 
 const OpenApiValidator = require('express-openapi-validator');
 
-app = express();
+const app = express();
 app.use(express.urlencoded({ extended: false }));
 app.use(express.text());
 app.use(express.json());

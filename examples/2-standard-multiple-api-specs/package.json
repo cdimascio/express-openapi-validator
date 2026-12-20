@@ -1,22 +1,16 @@
 {
-  "name": "example",
+  "name": "2-standard-multiple-api-specs-example",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "start": "node app.js",
-    "deps": "cd ../../ && npm i && npm run compile",
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
+  "private": true,
   "license": "MIT",
-  "dependencies": {
-    "express-openapi-validator": "^5.5.3",
-    "morgan": "^1.10.1"
+  "scripts": {
+    "deps": "npm ci --prefix ../.. && npm run compile --prefix ../..",
+    "start": "node app.js",
+    "dev": "node --watch app.js"
   },
-  "devDependencies": {
-    "nodemon": "^2.0.4",
-    "prettier": "^2.1.1"
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "express-openapi-validator": "file:../.."
   }
 }

@@ -39,14 +39,15 @@ app.post('/v1/pets', function (req, res, next) {
 });
 
 app.delete('/v1/pets/:id', function (req, res, next) {
-  res.json(pets.delete(req.params.id));
+  pets.delete(req.params.id);
+  res.status(204).end();
 });
 
 app.get('/v1/pets/:id', function (req, res, next) {
   const pet = pets.findById(req.params.id);
   return pet
-    ? res.json({ pet })
-    : res.status(404).json({ message: 'not found' });
+    ? res.json(pet)
+    : res.status(404).json({ code: 404, message: 'not found' });
 });
 
 // 3a. Add a route upload file(s)
@@ -56,7 +57,7 @@ app.post('/v1/pets/:id/photos', function (req, res, next) {
   // non file multipar params are in req.body['my-param']
   console.log(req.files);
 
-  res.json({
+  res.status(201).json({
     files_metadata: req.files.map((f) => ({
       originalname: f.originalname,
       encoding: f.encoding,

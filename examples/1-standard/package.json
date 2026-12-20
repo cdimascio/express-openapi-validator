@@ -1,20 +1,16 @@
 {
-  "name": "example",
+  "name": "1-standard-example",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "start": "node app.js",
-    "deps": "cd ../../ && npm i && npm run compile",
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
+  "private": true,
   "license": "MIT",
-  "devDependencies": {
-    "nodemon": "^3.1.10"
+  "scripts": {
+    "deps": "npm ci --prefix ../.. && npm run compile --prefix ../..",
+    "start": "node app.js",
+    "dev": "node --watch app.js"
   },
   "dependencies": {
-    "express-openapi-validator": "^5.5.6"
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "express-openapi-validator": "file:../.."
   }
 }

@@ -2,13 +2,15 @@
 
 ## Install
 
+Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+
 ```shell
-npm run deps && npm i
+npm run deps && npm ci
 ```
 
 ## Run
 
-From this `7-schema-object-mapper` directory, run:
+From `7-response-date-serialization`, run
 
 ```shell
 npm start
@@ -16,12 +18,13 @@ npm start
 
 ## Try
 
+Both handlers return a JavaScript `Date`. With response validation enabled,
+the schema format determines how `created_at` is serialized.
+
 ```shell
+# ISO timestamp with time and timezone
+curl http://localhost:3000/v1/date-time
 
-## call pets
-## the call below should return 400 since it requires additional parameters
-curl http://localhost:3000/v1/pets?type=dog&limit=3
-
-## Get the first item id
-curl http://localhost:3000/v1/pets/<first item id>
+# Calendar date in YYYY-MM-DD format
+curl http://localhost:3000/v1/date
 ```

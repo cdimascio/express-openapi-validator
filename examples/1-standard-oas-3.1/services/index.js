@@ -28,7 +28,6 @@ module.exports.Pets = class {
   }
 
   findById(id) {
-    console.log(id, data, data.filter(p => p.id === id), typeof id);
     return data.filter(p => p.id === id)[0];
   }
 

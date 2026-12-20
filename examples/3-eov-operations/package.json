@@ -1,26 +1,16 @@
 {
-  "name": "example",
+  "name": "3-eov-operations-example",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "start": "node app.js",
-    "deps": "cd ../../ && npm i && npm run compile",
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
+  "private": true,
   "license": "MIT",
-  "dependencies": {
-    "express-openapi-validator": "^5.5.3",
-    "morgan": "^1.10.1"
+  "scripts": {
+    "deps": "npm ci --prefix ../.. && npm run compile --prefix ../..",
+    "start": "node app.js",
+    "dev": "node --watch app.js"
   },
-  "devDependencies": {
-    "@eslint/js": "^9.14.0",
-    "eslint": "^9.14.0",
-    "globals": "^15.12.0",
-    "nodemon": "^2.0.4",
-    "prettier": "^2.1.1",
-    "typescript-eslint": "^8.13.0"
+  "dependencies": {
+    "express": "^5.3.0",
+    "express-openapi-validator": "file:../..",
+    "morgan": "^1.12.1"
   }
 }

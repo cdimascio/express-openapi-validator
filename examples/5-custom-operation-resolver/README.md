@@ -4,13 +4,15 @@ example using express-openapi-validator with custom operation resolver
 
 ## Install
 
+Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+
 ```shell
-npm run deps && npm i
+npm run deps && npm ci
 ```
 
 ## Run
 
-From this `5-custom-operation-resolver` directory, run:
+From `5-custom-operation-resolver`, run
 
 ```shell
 npm start
@@ -27,50 +29,24 @@ curl http://localhost:3000/v1/ping
 curl http://localhost:3000/v1/pets
 ```
 
-## [Example Express API Server: with custom operation resolver](https://github.com/cdimascio/express-openapi-validator/tree/master/examples/5-custom-operation-resolver)
+## Resolve handlers by operation ID
 
-By default, when you configure `operationHandlers` to be the base path to your operation handler files, we use `operationId`, `x-eov-operation-id` and `x-eov-operation-handler` to determine what request handler should be used during routing. 
+This example uses the built-in `resolvers.modulePathResolver`. The operation ID
+`pets.list` selects the `list` export from `routes/pets.js`.
 
-If you ever want _FULL_ control over how that resolution happens (e.g. you want to use your own extended attributes or simply rely on `operationId`), then here's how you can accomplish that following an example where our `operationId` becomes a template that follows `{module}.{function}`.
+To customize the lookup, replace `resolver: resolvers.modulePathResolver` in
+`app.js` with the following function. The third argument supplies the OpenAPI
+document. Remove the server base path before looking up the operation.
 
-- First, specifiy the `operationHandlers` option to be an object with a `basePath` and `resolver` properties. `basePath` is the path to where all your handler files are located. `resolver` is a function that **MUST** return an Express `RequestHandler` given `basePath` and `route` (which gives you access to the OpenAPI schema for a specific Operation)
-
-```javascript
-new OpenApiValidator({
-  apiSpec,
-  operationHandlers: {
-    basePath: path.join(__dirname, 'routes'),
-    resolver: (basePath, route) => {
-      // Pluck controller and function names from operationId
-      const [controllerName, functionName] = route.schema['operationId'].split('.')
-      // Get path to module and attempt to require it
-      const modulePath = path.join(basePath, controllerName);
-      const handler = require(modulePath)
-      // Simplistic error checking to make sure the function actually exists
-      // on the handler module
-      if (handler[functionName] === undefined) {
-        throw new Error(
-          `Could not find a [${functionName}] function in ${modulePath} when trying to route [${route.method} ${route.expressRoute}].`
-        )
-      }
-      // Finally return our function
-      return handler[functionName]
-    }
-});
-```
-- Next, use `operationId` to specify the id of opeartion handler to invoke.
-```yaml
-/pets:
-  get:
-    # This means our resolver will look for a file named "pets.js" at our 
-    # configured base path and will return an export named "list" from 
-    # that module as the Express RequestHandler.
-    operationId: pets.list
-```
-- Finally, create the express handler module e.g. `routes/pets.js`
-```javascript
-module.exports = {
-  // the express handler implementation for the pets collection
-  list: (req, res) => res.json(/* ... */),
-};
+```js
+resolver(handlersPath, route, apiDoc) {
+  const key = route.openApiRoute.slice(route.basePath.length);
+  const operation = apiDoc.paths[key][route.method.toLowerCase()];
+  const [controller, method] = operation.operationId.split('.');
+  const handler = require(path.join(handlersPath, controller))[method];
+  if (typeof handler !== 'function') {
+    throw new Error(`Missing handler for ${operation.operationId}`);
+  }
+  return handler;
+}
 ```
