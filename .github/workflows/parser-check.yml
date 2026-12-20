@@ -1,0 +1,17 @@
+name: Parser compatibility
+on: push
+permissions:
+  contents: read
+jobs:
+  parser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --package-lock-only --ignore-scripts && git diff package-lock.json
+      - run: npm ci
+      - run: npm run compile:release
+      - run: node --input-type=module -e "import { middleware } from './dist/index.js'; if (typeof middleware !== 'function') process.exit(1)"
+      - run: npx --yes jest@30 --runInBand test/compat/parser.test.cjs
