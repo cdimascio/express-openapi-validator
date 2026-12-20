@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
-    "express": "^5.2.1",
+    "express": "^5.3.0",
     "express-openapi-validator": "file:../.."
   }
 }

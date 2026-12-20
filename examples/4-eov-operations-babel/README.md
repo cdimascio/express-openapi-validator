@@ -4,7 +4,7 @@ example using express-openapi-validator with auto-wiring via `operationHandlers`
 
 ## Install
 
-Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+Use Node.js 24 for Babel 8. Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
 
 ```shell
 npm run deps && npm ci

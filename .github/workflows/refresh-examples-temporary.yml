@@ -52,10 +52,10 @@ jobs:
             bash -e -c '
               cd "$1"
               npm ci --no-fund
-              npm audit --omit=dev || true
+              npm audit || true
               case "$1" in
                 examples/9-*) npm run build && npm test; exit $? ;;
-                examples/4-*) npm run compile; app=dist/app.js ;;
+                examples/4-*) npm run compile; node -r @babel/register -e "require(\"./src/routes/pets\")"; app=dist/app.js ;;
                 *) app=app.js ;;
               esac
               node "$app" &

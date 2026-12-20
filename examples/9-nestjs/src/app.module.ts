@@ -20,7 +20,7 @@ export class AppModule implements NestModule {
             coerceTypes: false,
           },
           validateResponses: true,
-          validateFormats: 'full',
+          ajvFormats: { mode: 'full' },
         }),
       )
       .forRoutes('{*path}');
