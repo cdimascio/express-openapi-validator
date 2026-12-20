@@ -280,6 +280,26 @@ describe('referenced parameter validation', () => {
     await api.get('/items?x=3').expect(200, { q: { x: 3 } });
   });
 
+  for (const type of ['integer', 'number']) {
+    for (const first of [type, 'string']) {
+      it(`narrows a referenced 3.1 anyOf to ${type} with ${first} first`, async () => {
+        const branches = [{ type, minimum: 2 }, { type: 'string' }];
+        const api = client(
+          '3.1.0',
+          { type, maximum: 9, default: 4 },
+          { Q: { anyOf: first === type ? branches : branches.reverse() } },
+        );
+        await api.get('/items?q=5').expect(200, { q: 5 });
+        await api.get('/items?q=bad').expect(400, /integer|number/);
+        await api.get('/items?q=1').expect(400, /must be >= 2/);
+        await api.get('/items?q=10').expect(400, /must be <= 9/);
+        await api.get('/items').expect(200, { q: 4 });
+        await api.get('/items?q=5.5').expect(type === 'integer' ? 400 : 200);
+        await api.get('/items?q=5').expect(200, { q: 5 });
+      });
+    }
+  }
+
   it('coerces a sibling narrowing a 3.1 union', async () => {
     const api = client(
       '3.1.0',
