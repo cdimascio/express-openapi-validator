@@ -1,3 +1,18 @@
+## 5.8.0 (2026-12-19)
+
+* perf: bound validation caches by operation and declared media type (#1291) ([fb2ae6c](https://github.com/cdimascio/express-openapi-validator/commit/fb2ae6c))
+
+### Performance
+
+Request and response validators now reuse cache entries across equivalent media types. In a local benchmark with 250 JSON profiles, each cache held one entry, down from 250 in 5.7.2. Plain JSON validation took 38% less time. Some fixed-profile workloads took up to 11% longer. See [#1291](https://github.com/cdimascio/express-openapi-validator/pull/1291) for measurements and limitations.
+
+### Upgrade considerations
+
+- Nested parameter references now enforce constraints consistently. Previously accepted invalid requests may return HTTP 400.
+- OpenAPI 3.1 parameter schemas honor constraints and defaults alongside `$ref`. OpenAPI 3.0 ignores sibling fields.
+- Explicit scalar types alongside referenced `anyOf` alternatives now preserve the intended type. Without an explicit sibling type, coercion can still depend on branch order.
+- Treat `req.openapi.serial` as opaque. New instances use negative values to avoid collisions with older response hooks.
+
 ## 5.7.2 (2026-12-18)
 
 ### Route matching
