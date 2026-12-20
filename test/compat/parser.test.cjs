@@ -25,6 +25,7 @@ test.each(['bundle', 'dereference'])('loads a reference in %s mode', async (mode
       },
     },
   }));
+  app.use((err, req, res, next) => res.sendStatus(err.status || 500));
   app.get('/test', (req, res) => res.sendStatus(200));
   await request(app).get('/test?id=1').expect(200);
   await request(app).get('/test').expect(400);

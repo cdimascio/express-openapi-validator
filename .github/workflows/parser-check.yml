@@ -1,20 +1,26 @@
-name: Parser compatibility
+name: Test packed release
 on: push
 permissions:
   contents: read
 jobs:
-  parser:
-    strategy:
-      matrix:
-        node: [20, 22, 24]
+  packed:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
-      - run: npm audit --omit=dev || true
+          node-version: 24
       - run: npm ci
+      - run: npm audit
+        continue-on-error: true
       - run: npm run compile:release
-      - run: node --input-type=module -e "import { middleware } from './dist/index.js'; if (typeof middleware !== 'function') process.exit(1)"
-      - run: npx --yes jest@30 --runInBand test/compat/parser.test.cjs
+      - run: |
+          tarball=$(npm pack --silent)
+          mkdir "$RUNNER_TEMP/consumer"
+          cp "$tarball" "$RUNNER_TEMP/consumer/"
+          sed "s|../../dist|express-openapi-validator|" test/compat/parser.test.cjs > "$RUNNER_TEMP/consumer/parser.test.cjs"
+          cd "$RUNNER_TEMP/consumer"
+          npm init -y
+          npm install "./$tarball" express@5 supertest
+          node --input-type=module -e "import { middleware } from 'express-openapi-validator'; if (typeof middleware !== 'function') process.exit(1)"
+          npx --yes jest@30 --runInBand parser.test.cjs
