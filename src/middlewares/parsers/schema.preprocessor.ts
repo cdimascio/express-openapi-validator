@@ -1,5 +1,6 @@
 import Ajv from 'ajv';
-import ajv = require('ajv');
+import { projectRequired } from './schema.composition';
+import { atPath, pointerPath, visitSchemaChildren } from './schema.traverser';
 import * as cloneDeep from 'lodash.clonedeep';
 import { createRequestAjv } from '../../framework/ajv';
 import {
@@ -9,17 +10,6 @@ import {
   ValidateResponseOpts,
 } from '../../framework/types';
 
-interface TraversalStates {
-  req: TraversalState;
-  res: TraversalState;
-}
-
-interface TraversalState {
-  discriminator: object;
-  kind: 'req' | 'res';
-  path: string[];
-}
-
 interface TopLevelPathNodes {
   requestBodies: Root<SchemaObject>[];
   requestParameters: Root<SchemaObject>[];
@@ -27,21 +17,14 @@ interface TopLevelPathNodes {
 }
 interface TopLevelSchemaNodes extends TopLevelPathNodes {
   schemas: Root<SchemaObject>[];
-  requestBodies: Root<SchemaObject>[];
-  responses: Root<SchemaObject>[];
 }
 
-class Node<T, P> {
-  public readonly path: string[];
-  public readonly parent: P;
-  public readonly schema: T;
-  constructor(parent: P, schema: T, path: string[]) {
-    this.path = path;
-    this.parent = parent;
-    this.schema = schema;
-  }
+class Root<T> {
+  constructor(
+    public readonly schema: T,
+    public readonly path: string[],
+  ) {}
 }
-type SchemaObjectNode = Node<SchemaObject, SchemaObject>;
 
 function isParameterObject(
   node: ParameterObject | ReferenceObject,
@@ -62,16 +45,6 @@ function isNonArraySchemaObject(
   node: ArraySchemaObject | NonArraySchemaObject | ReferenceObject,
 ): node is NonArraySchemaObject {
   return !isArraySchemaObject(node) && !isReferenceObject(node);
-}
-
-function _get(object: Object, path: string[] | undefined): any {
-  return path?.reduce((o, p) => o?.[p], object);
-}
-
-class Root<T> extends Node<T, T> {
-  constructor(schema: T, path: string[]) {
-    super(null, schema, path);
-  }
 }
 
 type ArraySchemaObject = OpenAPIV3.ArraySchemaObject;
@@ -104,6 +77,7 @@ export class SchemaPreprocessor {
   private ajv: Ajv;
   private apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
   private apiDocRes: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
+  private readonly is31: boolean;
   private serDesMap: SerDesMap;
   private responseOpts: ValidateResponseOpts;
   private resolvedSchemaCache = new Map<string, SchemaObject>();
@@ -115,17 +89,14 @@ export class SchemaPreprocessor {
   ) {
     this.ajv = createRequestAjv(apiDoc, ajvOptions);
     this.apiDoc = apiDoc;
+    this.is31 = apiDoc.openapi.startsWith('3.1.');
     this.serDesMap = ajvOptions.serDesMap;
     this.responseOpts = validateResponsesOpts;
   }
 
   public preProcess() {
     const componentSchemas = this.gatherComponentSchemaNodes();
-    let r;
-
-    if (this.apiDoc.paths) {
-      r = this.gatherSchemaNodesFromPaths();
-    }
+    const paths = this.gatherSchemaNodesFromPaths();
 
     // Now that we've processed paths, clone a response spec if we are validating responses
     this.apiDocRes = !!this.responseOpts ? cloneDeep(this.apiDoc) : null;
@@ -134,19 +105,7 @@ export class SchemaPreprocessor {
       this.removeExamples(this.apiDoc.components);
     }
 
-    const schemaNodes = {
-      schemas: componentSchemas,
-      requestBodies: r?.requestBodies,
-      responses: r?.responses,
-      requestParameters: r?.requestParameters,
-    };
-
-    // Traverse the schemas
-    if (r) {
-      this.traverseSchemas(schemaNodes, (parent, schema, opts) =>
-        this.schemaVisitor(parent, schema, opts),
-      );
-    }
+    this.traverseSchemas({ schemas: componentSchemas, ...paths });
 
     return {
       apiDoc: this.apiDoc,
@@ -158,7 +117,7 @@ export class SchemaPreprocessor {
     const nodes = [];
     const componentSchemaMap = this.apiDoc?.components?.schemas ?? [];
     for (const [id, s] of Object.entries(componentSchemaMap)) {
-      const schema = this.resolveSchema<SchemaObject>(s);
+      const schema = this.resolveSchemaObject(s);
       this.apiDoc.components.schemas[id] = schema;
       const path = ['components', 'schemas', id];
       const node = new Root(schema, path);
@@ -172,7 +131,7 @@ export class SchemaPreprocessor {
     const requestParameterSchemas = [];
     const responseSchemas = [];
 
-    for (const [p, pi] of Object.entries(this.apiDoc.paths)) {
+    for (const [p, pi] of Object.entries(this.apiDoc.paths ?? {})) {
       const pathItem = this.resolveSchema<OpenAPIV3.PathItemObject>(pi);
 
       // Since OpenAPI 3.1, paths can be a #ref to reusable path items
@@ -205,216 +164,114 @@ export class SchemaPreprocessor {
     };
   }
 
-  /**
-   * Traverse the schema starting at each node in nodes
-   * @param nodes the nodes to traverse
-   * @param visit a function to invoke per node
-   */
-  private traverseSchemas(nodes: TopLevelSchemaNodes, visit) {
-    const seen = new Set();
-    const recurse = (parent, node, opts: TraversalStates) => {
-      const schema = node.schema;
-
-      if (!schema || seen.has(schema)) return;
-
+  private traverseSchemas(nodes: TopLevelSchemaNodes) {
+    const seen = new Set<object>();
+    const visit = (schema: Schema, path: string[], resource?: string[]) => {
+      if (!schema || typeof schema !== 'object' || seen.has(schema)) return;
       seen.add(schema);
+      if (this.is31 && schema['$id']) resource = path;
 
-      if (schema.$ref) {
-        const resolvedSchema = this.resolveSchema<SchemaObject>(schema);
-        const path = schema.$ref.split('/').slice(1);
-
-        (<any>opts).req.originalSchema = schema;
-        (<any>opts).res.originalSchema = schema;
-
-        visit(parent, node, opts);
-        recurse(node, new Node(schema, resolvedSchema, path), opts);
-        return;
+      if ('$ref' in schema && schema.$ref) {
+        const pointer = pointerPath(schema.$ref);
+        if (pointer) {
+          const target = resource ? resource.concat(pointer) : pointer;
+          visit(atPath(this.apiDoc, target) as Schema, target, resource);
+        }
+        if (!this.is31) return;
       }
 
-      // Save the original schema so we can check if it was a $ref
-      (<any>opts).req.originalSchema = schema;
-      (<any>opts).res.originalSchema = schema;
+      visitSchemaChildren(schema, this.is31, (child, keyword, key) => {
+        const childPath = [...path, keyword];
+        if (key !== undefined) childPath.push(key);
+        visit(child, childPath, resource);
+      });
 
-      visit(parent, node, opts);
-
-      if (schema.allOf) {
-        schema.allOf.forEach((s, i) => {
-          const child = new Node(node, s, [...node.path, 'allOf', i + '']);
-          recurse(node, child, opts);
-        });
-      } else if (schema.oneOf) {
-        schema.oneOf.forEach((s, i) => {
-          const child = new Node(node, s, [...node.path, 'oneOf', i + '']);
-          recurse(node, child, opts);
-        });
-      } else if (schema.anyOf) {
-        schema.anyOf.forEach((s, i) => {
-          const child = new Node(node, s, [...node.path, 'anyOf', i + '']);
-          recurse(node, child, opts);
-        });
-      } else if (schema.type === 'array' && schema.items) {
-        const child = new Node(node, schema.items, [...node.path, 'items']);
-        recurse(node, child, opts);
-      } else if (schema.properties) {
-        Object.entries(schema.properties).forEach(([id, cschema]) => {
-          const path = [...node.path, 'properties', id];
-          const child = new Node(node, cschema, path);
-          recurse(node, child, opts);
-        });
-      } else if (schema.additionalProperties) {
-        const child = new Node(node, schema.additionalProperties, [
-          ...node.path,
-          'additionalProperties',
-        ]);
-        recurse(node, child, opts);
+      // Project after visiting children so changed inline allOf paths can
+      // safely reuse their already-preprocessed descendants.
+      this.prepareSchema(
+        schema as OpenAPIV3.CompositionSchemaObject,
+        this.apiDoc,
+        resource,
+        'readOnly',
+      );
+      if (this.apiDocRes) {
+        const response = atPath(this.apiDocRes, path);
+        if (response)
+          this.prepareSchema(response, this.apiDocRes, resource, 'writeOnly');
       }
     };
 
-    const initOpts = (): TraversalStates => ({
-      req: { discriminator: {}, kind: 'req', path: [] },
-      res: { discriminator: {}, kind: 'res', path: [] },
-    });
-
-    for (const node of nodes.schemas) {
-      recurse(null, node, initOpts());
+    for (const roots of [
+      nodes.schemas,
+      nodes.requestBodies,
+      nodes.responses,
+      nodes.requestParameters,
+    ]) {
+      for (const { schema, path } of roots) visit(schema, path);
     }
 
-    for (const node of nodes.requestBodies) {
-      recurse(null, node, initOpts());
-    }
-
-    for (const node of nodes.responses) {
-      recurse(null, node, initOpts());
-    }
-
-    for (const node of nodes.requestParameters) {
-      recurse(null, node, initOpts());
+    // Only request body roots use the legacy discriminator shortcut.
+    // Compile once the referenced components have their request projections.
+    for (const { schema } of nodes.requestBodies) {
+      if (schema)
+        this.processDiscriminator(schema as OpenAPIV3.CompositionSchemaObject);
     }
   }
 
-  private schemaVisitor(
-    parent: SchemaObjectNode,
-    node: SchemaObjectNode,
-    opts: TraversalStates,
+  private prepareSchema(
+    schema: OpenAPIV3.CompositionSchemaObject,
+    doc: object,
+    resource: string[] | undefined,
+    flag: 'readOnly' | 'writeOnly',
   ) {
-    const pschemas = [parent?.schema];
-    const nschemas = [node.schema];
-
-    if (this.apiDocRes) {
-      const p = _get(this.apiDocRes, parent?.path);
-      const n = _get(this.apiDocRes, node?.path);
-      pschemas.push(p);
-      nschemas.push(n);
-    }
-
-    // visit the node in both the request and response schema
-    for (let i = 0; i < nschemas.length; i++) {
-      const kind = i === 0 ? 'req' : 'res';
-      const pschema = pschemas[i];
-      const nschema = nschemas[i];
-      const options = opts[kind];
-      options.path = node.path;
-
-      if (nschema) {
-        // This null check should no longer be necessary
-        this.handleSerDes(pschema, nschema, options);
-        this.handleReadonly(pschema, nschema, options);
-        this.handleWriteonly(pschema, nschema, options);
-        this.processDiscriminator(pschema, nschema, options);
-        this.removeSchemaExamples(pschema, nschema, options);
-      }
+    this.handleSerDes(schema);
+    this.removeExamples(schema);
+    if (schema.allOf || schema.required) {
+      projectRequired(
+        schema,
+        resource ? atPath(doc, resource) : doc,
+        this.is31,
+        flag,
+      );
     }
   }
 
-  private processDiscriminator(parent: Schema, schema: Schema, opts: any = {}) {
-    const o = opts.discriminator;
-    const schemaObj = <OpenAPIV3.CompositionSchemaObject>schema;
-    const xOf = schemaObj.oneOf ? 'oneOf' : schemaObj.anyOf ? 'anyOf' : null;
+  private processDiscriminator(schema: OpenAPIV3.CompositionSchemaObject) {
+    if (!schema.discriminator?.propertyName) return;
+    const { oneOf, anyOf, discriminator, ...parent } = schema;
+    // Selecting just one branch would bypass the other composition keywords.
+    if (
+      schema.allOf ||
+      (oneOf && anyOf) ||
+      schema['_discriminator'] ||
+      '$ref' in schema
+    )
+      return;
+    const alternatives = oneOf ?? anyOf;
+    if (!alternatives) return;
 
-    if (xOf && schemaObj.discriminator?.propertyName && !o.discriminator) {
-      const options = schemaObj[xOf].flatMap((refObject) => {
-        if (refObject['$ref'] === undefined) {
-          return [];
-        }
-        const keys = this.findKeys(
-          schemaObj.discriminator.mapping,
-          (value) => value === refObject['$ref'],
-        );
-        const ref = this.getKeyFromRef(refObject['$ref']);
-        return keys.length > 0
-          ? keys.map((option) => ({ option, ref }))
-          : [{ option: ref, ref }];
-      });
-      o.options = options;
-      o.discriminator = schemaObj.discriminator?.propertyName;
-      o.properties = {
-        ...(o.properties ?? {}),
-        ...(schemaObj.properties ?? {}),
-      };
-      o.required = Array.from(
-        new Set((o.required ?? []).concat(schemaObj.required ?? [])),
+    const options: { option: string; ref: string }[] = [];
+    const validators = Object.create(null);
+    for (const branch of alternatives) {
+      if (!branch || typeof branch !== 'object' || !('$ref' in branch))
+        continue;
+      const ref = this.getKeyFromRef(branch.$ref);
+      const mapping = discriminator.mapping ?? {};
+      const keys = Object.keys(mapping).filter(
+        (key) => mapping[key] === branch.$ref,
       );
+      if (!keys.length && ref) keys.push(ref);
+      if (!keys.length) continue;
+      const validate = this.ajv.compile({ ...parent, allOf: [branch] });
+      for (const option of keys) {
+        options.push({ option, ref });
+        validators[option] = validate;
+      }
     }
-
-    if (xOf) return;
-
-    if (o.discriminator) {
-      o.properties = {
-        ...(o.properties ?? {}),
-        ...(schemaObj.properties ?? {}),
-      };
-      o.required = Array.from(
-        new Set((o.required ?? []).concat(schemaObj.required ?? [])),
-      );
-
-      const ancestor: any = parent;
-      const ref = opts.originalSchema.$ref;
-
-      if (!ref) return;
-
-      const options = this.findKeys(
-        ancestor.discriminator?.mapping,
-        (value) => value === ref,
-      );
-      const refName = this.getKeyFromRef(ref);
-      if (options.length === 0 && ref) {
-        options.push(refName);
-      }
-
-      if (options.length > 0) {
-        const newSchema = JSON.parse(JSON.stringify(schemaObj));
-
-        const newProperties = {
-          ...(o.properties ?? {}),
-          ...(newSchema.properties ?? {}),
-        };
-        if (Object.keys(newProperties).length > 0) {
-          newSchema.properties = newProperties;
-        }
-
-        newSchema.required = o.required;
-        if (newSchema.required.length === 0) {
-          delete newSchema.required;
-        }
-
-        // Expose `_discriminator` to consumers without exposing to AJV
-        Object.defineProperty(ancestor, '_discriminator', {
-          enumerable: false,
-          value: ancestor._discriminator ?? {
-            validators: {},
-            options: o.options,
-            property: o.discriminator,
-          },
-        });
-
-        for (const option of options) {
-          ancestor._discriminator.validators[option] =
-            this.ajv.compile(newSchema);
-        }
-      }
-      //reset data
-      o.properties = {};
-      delete o.required;
+    if (options.length) {
+      Object.defineProperty(schema, '_discriminator', {
+        value: { validators, options, property: discriminator.propertyName },
+      });
     }
   }
 
@@ -446,15 +303,8 @@ export class SchemaPreprocessor {
    *
    * See [`createAjv`](../../framework/ajv/index.ts) for custom keyword definitions.
    *
-   * @param {object} parent - parent schema
-   * @param {object} schema - schema
-   * @param {object} state - traversal state
    */
-  private handleSerDes(
-    parent: SchemaObject,
-    schema: SchemaObject,
-    state: TraversalState,
-  ) {
+  private handleSerDes(schema: SchemaObject) {
     if (
       schema.type === 'string' &&
       !!schema.format &&
@@ -477,62 +327,11 @@ export class SchemaPreprocessor {
     }
   }
 
-  private removeSchemaExamples(
-    parent: OpenAPIV3.SchemaObject,
-    schema: OpenAPIV3.SchemaObject,
-    opts,
-  ) {
-    this.removeExamples(parent);
-    this.removeExamples(schema);
-  }
-
   private removeExamples(
     object: OpenAPIV3.SchemaObject | OpenAPIV3.MediaTypeObject,
   ): void {
     delete object?.example;
     delete object?.examples;
-  }
-
-  private handleReadonly(
-    parent: OpenAPIV3.SchemaObject,
-    schema: OpenAPIV3.SchemaObject,
-    opts,
-  ) {
-    if (opts.kind === 'res') return;
-
-    const required = parent?.required ?? [];
-    const prop = opts?.path?.[opts?.path?.length - 1];
-    const index = required.indexOf(prop);
-    if (schema.readOnly && index > -1) {
-      // remove required if readOnly
-      parent.required = required
-        .slice(0, index)
-        .concat(required.slice(index + 1));
-      if (parent.required.length === 0) {
-        delete parent.required;
-      }
-    }
-  }
-
-  private handleWriteonly(
-    parent: OpenAPIV3.SchemaObject,
-    schema: OpenAPIV3.SchemaObject,
-    opts,
-  ) {
-    if (opts.kind === 'req') return;
-
-    const required = parent?.required ?? [];
-    const prop = opts?.path?.[opts?.path?.length - 1];
-    const index = required.indexOf(prop);
-    if (schema.writeOnly && index > -1) {
-      // remove required if writeOnly
-      parent.required = required
-        .slice(0, index)
-        .concat(required.slice(index + 1));
-      if (parent.required.length === 0) {
-        delete parent.required;
-      }
-    }
   }
 
   /**
@@ -553,9 +352,7 @@ export class SchemaPreprocessor {
     const result: Root<SchemaObject>[] = [];
     const contentEntries = Object.entries(bodySchema.content);
     for (const [type, mediaTypeObject] of contentEntries) {
-      const mediaTypeSchema = this.resolveSchema<SchemaObject>(
-        mediaTypeObject.schema,
-      );
+      const mediaTypeSchema = this.resolveSchemaObject(mediaTypeObject.schema);
       op.requestBody.content[type].schema = mediaTypeSchema;
 
       // TODO replace with visitor
@@ -589,7 +386,7 @@ export class SchemaPreprocessor {
 
       if (rschema.content) {
         for (const [type, mediaType] of Object.entries(rschema.content)) {
-          const schema = this.resolveSchema<SchemaObject>(mediaType?.schema);
+          const schema = this.resolveSchemaObject(mediaType?.schema);
           if (schema) {
             rschema.content[type].schema = schema;
             const path = [
@@ -615,7 +412,7 @@ export class SchemaPreprocessor {
   private extractRequestParameterSchemaNodes(
     operationNode: Root<OperationObject>,
   ): Root<SchemaObject>[] {
-    return (operationNode.schema.parameters ?? []).flatMap((node) => {
+    return (operationNode.schema.parameters ?? []).flatMap((node, index) => {
       const parameterObject = isParameterObject(node) ? node : undefined;
 
       // TODO replace with visitor
@@ -632,10 +429,19 @@ export class SchemaPreprocessor {
       return new Root(schema, [
         ...operationNode.path,
         'parameters',
-        parameterObject.name,
-        parameterObject.in,
+        String(index),
+        'schema',
       ]);
     });
+  }
+
+  // In 3.1 a Schema Object can constrain its reference. Keep the wrapper
+  // intact so Ajv evaluates both, without modifying the target component.
+  private resolveSchemaObject(schema): SchemaObject {
+    if (this.is31 && schema?.$ref && Object.keys(schema).length > 1) {
+      return schema;
+    }
+    return this.resolveSchema<SchemaObject>(schema);
   }
 
   private resolveSchema<T>(schema): T {
@@ -646,9 +452,7 @@ export class SchemaPreprocessor {
     }
     let res = (ref ? this.ajv.getSchema(ref)?.schema : schema) as T;
     if (ref && !res) {
-      const path = ref.split('/');
-      path.shift();
-      res = _get(this.apiDoc, path);
+      res = atPath(this.apiDoc, pointerPath(ref)) as T;
     }
     if (ref) {
       this.resolvedSchemaCache.set(ref, res);
@@ -688,20 +492,6 @@ export class SchemaPreprocessor {
         v.parameters.push(param);
       }
     }
-  }
-
-  private findKeys(object, searchFunc): string[] {
-    const matches = [];
-    if (!object) {
-      return matches;
-    }
-    const keys = Object.keys(object);
-    for (let i = 0; i < keys.length; i++) {
-      if (searchFunc(object[keys[i]])) {
-        matches.push(keys[i]);
-      }
-    }
-    return matches;
   }
 
   getKeyFromRef(ref) {
