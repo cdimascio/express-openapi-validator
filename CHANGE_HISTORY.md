@@ -1,3 +1,15 @@
+## <small>5.8.2 (2026-12-20)</small>
+
+* fix: upgrade the OpenAPI reference parser while preserving CommonJS and Jest compatibility (#1304) ([8c0d333](https://github.com/cdimascio/express-openapi-validator/commit/8c0d333)), closes [#1304](https://github.com/cdimascio/express-openapi-validator/issues/1304)
+* Chore/refresh examples 581 (#1303) ([3dc3c7d](https://github.com/cdimascio/express-openapi-validator/commit/3dc3c7d)), closes [#1303](https://github.com/cdimascio/express-openapi-validator/issues/1303)
+
+
+
+2026-12-20
+===================
+
+
+
 ##  (2026-12-20)
 
 * fix: restore wildcard path parameters before filename extensions (#1302) ([5b0e390](https://github.com/cdimascio/express-openapi-validator/commit/5b0e390)), closes [#1302](https://github.com/cdimascio/express-openapi-validator/issues/1302)
