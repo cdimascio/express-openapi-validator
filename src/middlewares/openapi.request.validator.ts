@@ -167,6 +167,13 @@ export class RequestValidator {
       this.warnUnknownQueryParametersKeyword(reqSchema)
     );
 
+    const knownQueryParams = allowUnknownQueryParameters
+      ? undefined
+      : this.knownQueryParams(
+          validator.allSchemaProperties.query,
+          securityQueryParam,
+        );
+
     return (
       req: OpenApiRequest,
       res: Response,
@@ -208,11 +215,11 @@ export class RequestValidator {
 
       mutator.modifyRequest(req);
 
-      if (!allowUnknownQueryParameters) {
+      if (knownQueryParams) {
         this.processQueryParam(
           req.query,
           schemaProperties.query,
-          securityQueryParam,
+          knownQueryParams,
         );
       }
 
@@ -351,18 +358,27 @@ export class RequestValidator {
     }
     return null;
   }
-  private processQueryParam(query: object, schema, whiteList: string[] = []) {
-    const entries = Object.entries(schema.properties ?? {});
-    let keys = [];
-    for (const [key, prop] of entries) {
+
+  private knownQueryParams(
+    schema,
+    securityParams: string[],
+  ): ReadonlySet<string> | undefined {
+    const names = new Set(securityParams);
+    for (const [key, prop] of Object.entries(schema.properties ?? {})) {
+      // An open object can consume arbitrary query keys.
       if (prop['type'] === 'object' && prop['additionalProperties']) {
-        // we have an object that allows additional properties
-        return;
+        return undefined;
       }
-      keys.push(key);
+      names.add(key);
     }
-    const knownQueryParams = new Set(keys);
-    whiteList.forEach((item) => knownQueryParams.add(item));
+    return names;
+  }
+
+  private processQueryParam(
+    query: object,
+    schema,
+    knownQueryParams: ReadonlySet<string>,
+  ) {
     const queryParams = Object.keys(query);
     const allowedEmpty = schema.allowEmptyValue;
     for (const q of queryParams) {
