@@ -147,12 +147,7 @@ export function ajvErrorsToValidatorError(
 export const deprecationWarning =
   process.env.NODE_ENV !== 'production' ? console.warn : () => {};
 
-/**
- *
- * @param accepts the list of accepted media types
- * @param expectedTypes - expected media types defined in the response schema
- * @returns the content-type
- */
+// Preserve declaration order and the last spelling of each normalized type.
 export function indexResponseContent(expectedTypes: string[]) {
   const index = new Map<string, string>();
   for (const type of expectedTypes) {
@@ -161,6 +156,12 @@ export function indexResponseContent(expectedTypes: string[]) {
   return index;
 }
 
+/**
+ * Match accepted media types against the declared response types.
+ * @param accepts Media types to try in order.
+ * @param expectedTypes Response declarations in specification order.
+ * @param expectedTypesMap Optional normalized index of those same declarations.
+ */
 export const findResponseContent = function (
   accepts: string[],
   expectedTypes: string[],
