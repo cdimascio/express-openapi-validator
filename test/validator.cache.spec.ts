@@ -249,6 +249,31 @@ for (const openapi of ['3.0.3', '3.1.0'] as const) {
       assert.throws(() => check({}), { status: 500 });
     });
 
+    it('preserves media order and fallback across warm response statuses', () => {
+      const { doc, request, operation } = fixture();
+      const list = 'application/vnd.list+json';
+      operation.responses['2XX'] = {
+        description: 'list first',
+        content: { [list]: array, [json]: object },
+      };
+      operation.responses.default = { description: 'empty' };
+      const validator = new ResponseValidator(doc, options);
+      const validators = validator._getOrBuildValidator(request(), operation.responses);
+      const check = (statusCode: number, accepts: string[], body: object) =>
+        validator._validate({ validators, statusCode, accepts, body, path: '/items' });
+
+      check(200, [list], [1]);
+      check(200, ['application/*'], {});
+      check(202, ['application/*'], [1]);
+      check(202, [json + '; charset=utf-8'], {});
+      check(202, ['text/plain'], [1]);
+      check(200, [], {});
+      check(400, [], undefined);
+      assert.throws(() => check(400, [], {}), { status: 500 });
+      assert.throws(() => check(202, ['*/*'], {}), { status: 500 });
+      assert.throws(() => check(200, [list, json], {}), { status: 500 });
+    });
+
     it('shares response validators while selecting status and media type per response', () => {
       const { doc, request, operation } = fixture();
       const validator = new ResponseValidator(doc, options);

@@ -153,15 +153,19 @@ export const deprecationWarning =
  * @param expectedTypes - expected media types defined in the response schema
  * @returns the content-type
  */
+export function indexResponseContent(expectedTypes: string[]) {
+  const index = new Map<string, string>();
+  for (const type of expectedTypes) {
+    index.set(ContentType.fromString(type).normalize(), type);
+  }
+  return index;
+}
+
 export const findResponseContent = function (
   accepts: string[],
   expectedTypes: string[],
+  expectedTypesMap = indexResponseContent(expectedTypes),
 ): string {
-  const expectedTypesMap = new Map();
-  for(let type of expectedTypes) {
-    expectedTypesMap.set(ContentType.fromString(type).normalize(), type);
-  }
-  
   // if accepts are supplied, try to find a match, and use its validator
   for (const accept of accepts) {
     const act = ContentType.fromString(accept);
