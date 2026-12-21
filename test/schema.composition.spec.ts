@@ -188,6 +188,36 @@ for (const version of ['3.0.3', '3.1.0']) {
       checkDirections(request.A, response.A);
     });
 
+    it('bounds repeated lookups through a diamond of allOf references', () => {
+      // Each layer doubles the paths to Base. Looking for an unmarked
+      // required field must not read Base once per path.
+      let reads = 0;
+      const properties = fields().properties;
+      const layers: Record<string, unknown> = {
+        Base: {
+          get properties() {
+            reads++;
+            return properties;
+          },
+        },
+      };
+      let target = 'Base';
+      for (let i = 0; i < 12; i++) {
+        const $ref = '#/components/schemas/' + target;
+        target = 'Layer' + i;
+        layers[target] = { allOf: [{ $ref }, { $ref }] };
+      }
+      const { request, response } = prepare(version, {
+        ...layers,
+        A: {
+          required: required(),
+          allOf: [{ $ref: '#/components/schemas/' + target }],
+        },
+      });
+      checkDirections(request.A, response.A);
+      assert.ok(reads < 64, `read Base.properties ${reads} times`);
+    });
+
     for (const keyword of ['allOf', 'oneOf', 'anyOf']) {
       it('visits properties beside ' + keyword, () => {
         const { request, response } = prepare(version, {
@@ -412,5 +442,104 @@ describe('discriminator selection', () => {
     assert.equal(puppy({ owner: 'a', breed: 'hound' }), false);
     assert.equal(puppy({ owner: 'ab', breed: 'hound' }), true);
     assert.equal(puppy({ owner: 'ab', age: 3 }), false);
+  });
+});
+
+describe('directional projection boundaries', () => {
+  it('does not inherit annotations beside a 3.0 Reference Object', () => {
+    const { request } = prepare('3.0.3', {
+      Id: { type: 'string' },
+      User: {
+        required: ['id'],
+        allOf: [
+          {
+            properties: {
+              id: { $ref: '#/components/schemas/Id', readOnly: true },
+            },
+          },
+        ],
+      },
+    });
+    assert.deepEqual(request.User.required, ['id']);
+  });
+
+  for (const version of ['3.0.3', '3.1.0']) {
+    it(
+      'recognizes property names resembling annotations inside not ' + version,
+      () => {
+        for (const name of ['default', 'example', 'examples']) {
+          const { request, response } = prepare(version, {
+            A: { allOf: [fields(), { required: required() }] },
+            Negative: {
+              not: {
+                properties: {
+                  [name]: { $ref: '#/components/schemas/A/allOf/1' },
+                },
+              },
+            },
+          });
+          for (const doc of [request, response])
+            assert.deepEqual(doc.A.allOf[1], { required: required() });
+        }
+      },
+    );
+  }
+
+  it('keeps conditional defaults and losing branch coercions from changing data', async () => {
+    const component = {
+      type: 'object',
+      allOf: [{}],
+      required: ['id'],
+      properties: {
+        id: { type: 'string', readOnly: true },
+        v: { type: 'integer' },
+        kind: { enum: ['a'] },
+      },
+    };
+    for (const schema of [
+      {
+        if: { $ref: '#/components/schemas/A' },
+        then: { properties: { x: { type: 'number', default: 123 } } },
+      },
+      ...['#branch', 'https://example.org/branch'].map(($ref) => ({
+        oneOf: [{ $ref }, { properties: { v: { type: 'string' } } }],
+      })),
+    ]) {
+      const input = 'if' in schema ? {} : { v: '0042', kind: 'b' };
+      const apiSpec = {
+        openapi: '3.1.0',
+        info: { title: 'Branches', version: '1' },
+        components: {
+          schemas: {
+            A: component,
+            B: { ...component, $anchor: 'branch' },
+            C: { ...component, $id: 'https://example.org/branch' },
+          },
+        },
+        paths: {
+          '/test': {
+            post: {
+              requestBody: {
+                required: true,
+                content: { 'application/json': { schema } },
+              },
+              responses: { 200: { description: 'OK' } },
+            },
+          },
+        },
+      };
+      const app = express();
+      app.use(
+        express.json(),
+        middleware({
+          apiSpec: apiSpec as OpenAPIV3.DocumentV3,
+          validateRequests: { coerceTypes: true },
+        }),
+      );
+      app.post('/test', (req, res) => {
+        res.json(req.body);
+      });
+      await supertest(app).post('/test').send(input).expect(200, input);
+    }
   });
 });

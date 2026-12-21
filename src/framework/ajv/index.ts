@@ -42,15 +42,18 @@ interface SerDesSchema extends Partial<SerDes> {
   kind?: 'req' | 'res';
 }
 
-export function createRequestAjv(
-  openApiSpec: Document,
-  options: Options = {},
-): AjvInstance {
+export function removeStoplight(openApiSpec: Document) {
   // Clean before preprocessing clones the response document. Validation
   // consumes these processed documents and need not walk them again.
   traverse(openApiSpec, { allKeys: true }, (schema) => {
     if ('x-stoplight' in schema) delete schema['x-stoplight'];
   });
+}
+
+export function createRequestAjv(
+  openApiSpec: Document,
+  options: Options = {},
+): AjvInstance {
   const ajv = createAjv(openApiSpec, options);
   // Preprocessing and multipart lookup also inspect non-schema objects.
   // Only expose schema components for compilation in these consumers.
@@ -66,11 +69,7 @@ export function createValidationAjv(
   options: Options,
   direction: 'request' | 'response' | 'constraints',
 ): AjvInstance {
-  const ajv = createAjv(openApiSpec, options, direction !== 'response');
-  if (direction === 'constraints' && options.serDesMap) {
-    // The target validation already ran its deserializers.
-    ajv.removeKeyword('x-eov-req-serdes').addKeyword('x-eov-req-serdes');
-  }
+  const ajv = createAjv(openApiSpec, options, direction);
   // Component pointers are fragments of the transformed document. Registering
   // each as a separate root makes nested references relative to the component.
   if (ajv.opts.schemaId === 'id') {
@@ -139,7 +138,7 @@ function indexDocument(ajv: AjvInstance, doc: Document) {
 function createAjv(
   openApiSpec: Document,
   options: Options = {},
-  request = true,
+  direction: 'request' | 'response' | 'constraints' = 'request',
 ): AjvInstance {
   const { ajvFormats, ...ajvOptions } = options;
 
@@ -178,8 +177,12 @@ function createAjv(
     });
   }
 
-  if (request) {
-    if (options.serDesMap) {
+  if (direction !== 'response') {
+    // Ajv keeps post-validation rules even after removeKeyword. Never
+    // register the modifying hook for a wire-only constraint check.
+    if (direction === 'constraints' && options.serDesMap) {
+      ajv.addKeyword('x-eov-req-serdes');
+    } else if (options.serDesMap) {
       ajv.addKeyword({
         keyword: 'x-eov-req-serdes',
         modifying: true,

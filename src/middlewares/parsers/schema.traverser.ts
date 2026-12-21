@@ -1,66 +1,185 @@
 import { OpenAPIV3 } from '../../framework/types';
 
-type Schema = OpenAPIV3.SchemaObject | OpenAPIV3.ReferenceObject;
+// A Schema Object may combine a type, a reference and multiple applicators.
+export type Schema = Omit<
+  OpenAPIV3.CompositionSchemaObject,
+  'type' | 'allOf' | 'oneOf' | 'anyOf' | 'properties'
+> & {
+  type?: OpenAPIV3.SchemaObject['type'];
+  $ref?: string;
+  $id?: string;
+  $anchor?: string;
+  $dynamicAnchor?: string;
+  allOf?: Schema[];
+  oneOf?: Schema[];
+  anyOf?: Schema[];
+  items?: Schema;
+  properties?: Record<string, Schema>;
+};
 
-// Only follow schema-valued keywords. Data under default, examples and
-// extensions may have the same keys as a schema.
-export function visitSchemaChildren(
-  schema: Schema,
-  is31: boolean,
-  visit: (child: Schema, keyword: string, key?: string) => void,
-) {
-  const list = (keyword: string) => {
-    schema[keyword]?.forEach((child, i) => visit(child, keyword, String(i)));
-  };
-  const map = (keyword: string) => {
-    const children = schema[keyword];
-    if (children) {
-      for (const key of Object.keys(children))
-        visit(children[key], keyword, key);
-    }
-  };
-  const single = (keyword: string) => {
-    const child = schema[keyword];
-    // Boolean schemas have no annotations to preprocess.
-    if (child && typeof child === 'object') visit(child, keyword);
-  };
-
-  list('allOf');
-  list('oneOf');
-  list('anyOf');
-  single('items');
-  map('properties');
-  single('additionalProperties');
-  // Leave predicates to Ajv. Attaching modifying SerDes keywords to
-  // not, if, contains or propertyNames can change data while testing it.
-
-  if (is31) {
-    list('prefixItems');
-    map('$defs');
-    map('patternProperties');
-    map('dependentSchemas');
-    single('then');
-    single('else');
-    single('unevaluatedItems');
-    single('unevaluatedProperties');
-  }
-}
-
-// Lookup during preprocessing must not compile an unprocessed component.
-// Ajv resolves anchors and scoped identifiers later, in the validation document.
-export function pointerPath(ref: string): string[] | undefined {
+// Resolve document pointers without asking Ajv to compile the target.
+// Leave non-pointer URIs and anchors to the validator.
+export function localTarget<T = Schema>(
+  root: object,
+  ref: string,
+): T | undefined {
   if (!ref.startsWith('#/')) return;
-  return decodeURIComponent(ref.slice(2))
-    .split('/')
-    .map((part) => part.replace(/~1/g, '/').replace(/~0/g, '~'));
+  let path: string;
+  try {
+    path = decodeURIComponent(ref.slice(2));
+  } catch {
+    return;
+  }
+  let node = root;
+  for (const token of path.split('/')) {
+    const part = token.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (!node || !Object.prototype.hasOwnProperty.call(node, part)) return;
+    node = node[part];
+  }
+  return node as T;
 }
 
-export function atPath(doc: object, path: string[] | undefined) {
-  let value = doc;
-  if (!path) return;
-  for (const part of path) {
-    if (!value || !Object.prototype.hasOwnProperty.call(value, part)) return;
-    value = value[part];
+// The original walker selected one child keyword. Keep that selection only
+// for existing transformations. Discovering more schemas must not activate
+// a serializer/deserializer in a branch Ajv may later reject.
+function transformationPath(schema: Schema) {
+  if (schema.$ref) return '$ref';
+  if (schema.allOf) return 'allOf';
+  if (schema.oneOf) return 'oneOf';
+  if (schema.anyOf) return 'anyOf';
+  if (schema.type === 'array' && schema.items) return 'items';
+  if (schema.properties) return 'properties';
+  return 'additionalProperties';
+}
+
+const lists = ['allOf', 'oneOf', 'anyOf'];
+const maps = ['properties'];
+const singles = ['items', 'additionalProperties'];
+const lists31 = [...lists, 'prefixItems'];
+const maps31 = [...maps, '$defs', 'patternProperties', 'dependentSchemas'];
+const singles31 = [
+  ...singles,
+  'then',
+  'else',
+  'unevaluatedItems',
+  'unevaluatedProperties',
+];
+
+// Build a document-local index once. Do not traverse examples, defaults or
+// extensions. Index predicates only to protect their dependencies.
+export class SchemaIndex {
+  // Inline allOf members share their enclosing projection. Only start
+  // another pass at a new use site or an independently addressable target.
+  readonly owners = new Set<Schema>();
+  unresolvedAlternative = false;
+  readonly nodes = new Set<Schema>();
+  readonly targets = new Map<Schema, Schema>();
+  readonly addressed = new Set<Schema>();
+  readonly alternatives = new Set<Schema>();
+  readonly transforms = new Set<Schema>();
+
+  constructor(
+    private readonly doc: object,
+    readonly is31: boolean,
+  ) {}
+
+  // Parameter references, arrays and content have separate decoding paths.
+  // Account for their dependencies without enabling new transformations.
+  private readonly inspected = new Set<object>();
+  protect(parameter: OpenAPIV3.ParameterObject | OpenAPIV3.ReferenceObject) {
+    if (!parameter || this.inspected.has(parameter)) return;
+    this.inspected.add(parameter);
+    if ('$ref' in parameter) {
+      this.protect(
+        localTarget<OpenAPIV3.ParameterObject>(this.doc, parameter.$ref),
+      );
+      return;
+    }
+    this.add(parameter.schema, this.doc, false, true);
+    for (const media of Object.values(parameter.content ?? {}))
+      this.add(media.schema, this.doc, false, true);
   }
-  return value;
+
+  add(
+    schema: Schema,
+    resource = this.doc,
+    transform = true,
+    alternative = false,
+    inline = false,
+  ) {
+    if (!schema || typeof schema !== 'object') return;
+    if (!inline || schema.$id || schema.$anchor || schema.$dynamicAnchor)
+      this.owners.add(schema);
+    if (
+      this.nodes.has(schema) &&
+      (!transform || this.transforms.has(schema)) &&
+      (!alternative || this.alternatives.has(schema))
+    )
+      return;
+    this.nodes.add(schema);
+    if (transform) this.transforms.add(schema);
+    if (alternative) this.alternatives.add(schema);
+    if (this.is31 && schema.$id) resource = schema;
+    if (schema['not']) this.add(schema['not'], resource, false, true);
+    if (this.is31) {
+      for (const key of ['if', 'contains', 'propertyNames']) {
+        if (schema[key]) this.add(schema[key], resource, false, true);
+      }
+    }
+    if (alternative && this.is31 && schema['$dynamicRef'])
+      this.unresolvedAlternative = true;
+    const path = transform && transformationPath(schema);
+
+    if (schema.$ref) {
+      const target = localTarget(resource, schema.$ref);
+      if (target && typeof target === 'object') {
+        this.targets.set(schema, target);
+        this.addressed.add(target);
+        this.add(target, resource, transform, alternative);
+      } else if (alternative && target === undefined) {
+        // An anchor or URI may name any resource in the document. Only
+        // Ajv can resolve it, so retain legacy projections in this case.
+        this.unresolvedAlternative = true;
+      }
+      if (!this.is31) return;
+    }
+    for (const key of this.is31 ? lists31 : lists) {
+      const children = schema[key];
+      if (!children) continue;
+      const conditional = alternative || key === 'oneOf' || key === 'anyOf';
+      for (const child of children)
+        this.add(child, resource, key === path, conditional, key === 'allOf');
+    }
+    for (const key of this.is31 ? maps31 : maps) {
+      const children = schema[key];
+      if (!children) continue;
+      for (const name of Object.keys(children))
+        this.add(children[name], resource, key === path, alternative);
+    }
+    for (const key of this.is31 ? singles31 : singles) {
+      if (schema[key])
+        this.add(schema[key], resource, key === path, alternative);
+    }
+  }
+}
+
+// For decoding only. Validation must use the original reference and its
+// siblings. Resolve once while compiling an operation, never per request.
+export function decodingSchema(doc: object, schema: Schema): Schema {
+  if (!schema?.$ref) return schema;
+  const seen = new Set<Schema>();
+  let result = schema;
+  let node = schema;
+  while (node?.$ref && !node.$id && !seen.has(node)) {
+    seen.add(node);
+    node = localTarget(doc, node.$ref);
+    if (!node) break;
+    const { $ref, ...siblings } = result;
+    // Use the referenced wire shape for decoding. A format on an outer
+    // wrapper must not turn an object into an unchecked binary upload.
+    result = { ...siblings, ...node, format: node.format };
+    if (siblings.properties && node.properties)
+      result.properties = { ...siblings.properties, ...node.properties };
+  }
+  return result;
 }

@@ -72,7 +72,10 @@ export class RequestParameterMutator {
 
     (parameters || []).forEach((p) => {
       const parameter = dereferenceParameter(this._apiDocs, p);
-      const { name, schema } = normalizeParameter(this.ajv, parameter);
+      const { name, schema: target } = normalizeParameter(this.ajv, parameter);
+      const schema = target?.['$ref']
+        ? this.parsedSchema[REQUEST_FIELDS[parameter.in]]?.properties?.[name] ?? target
+        : target;
 
       const { type } = <SchemaObject>schema;
       const { style, explode } = parameter;

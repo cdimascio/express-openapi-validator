@@ -1,107 +1,105 @@
-import { OpenAPIV3 } from '../../framework/types';
-import { atPath, pointerPath } from './schema.traverser';
+import { Schema, SchemaIndex } from './schema.traverser';
 
-type Schema = OpenAPIV3.CompositionSchemaObject & { $ref?: string };
 type Flag = 'readOnly' | 'writeOnly';
 
-// Only allOf and references contribute unconditional annotations at the
-// same instance location. A property or union branch starts a new context.
-function walkIntersection(
-  schema: Schema,
-  doc: object,
-  is31: boolean,
-  visit: (node: Schema, resource: object) => void,
-  seen = new Set<Schema>(),
-) {
-  if (!schema || typeof schema !== 'object' || seen.has(schema)) return;
-  seen.add(schema);
-  if (is31 && schema['$id']) doc = schema;
-  if (schema.$ref) {
-    const target = atPath(doc, pointerPath(schema.$ref));
-    walkIntersection(target, doc, is31, visit, seen);
-    if (!is31) return;
+// Collect annotations from schemas that always apply at this instance
+// location. Crossing a property boundary starts a separate lookup.
+export function projectRequired(index: SchemaIndex, flag: Flag) {
+  const cache = new Map<Schema, Map<string, boolean>>();
+  function marked(
+    schema: Schema,
+    name?: string,
+    visited = new Set<Schema>(),
+  ): boolean {
+    if (!schema || visited.has(schema)) return false;
+    const cached = cache.get(schema)?.get(name);
+    if (cached !== undefined) return cached;
+    const root = !visited.size;
+    visited.add(schema);
+    // A 3.0 Reference Object cannot contribute annotations of its own.
+    if (schema.$ref && !index.is31)
+      return marked(index.targets.get(schema), name, visited);
+    const property = schema.properties?.[name];
+    const found =
+      (name === undefined
+        ? schema[flag] === true
+        : !!property && marked(property)) ||
+      marked(index.targets.get(schema), name, visited) ||
+      !!schema.allOf?.some((child) => marked(child, name, visited));
+    // A negative result inside a cycle may depend on the entry point.
+    if (found || root) {
+      if (!cache.has(schema)) cache.set(schema, new Map());
+      cache.get(schema).set(name, found);
+    }
+    return found;
   }
-  visit(schema, doc);
-  for (const branch of schema.allOf ?? []) {
-    walkIntersection(branch as Schema, doc, is31, visit, seen);
-  }
-}
 
-function hasFlag(property: Schema, doc: object, is31: boolean, flag: Flag) {
-  if (!property) return false;
-  if (!property.$ref && !property.allOf) return property[flag] === true;
-  let found = false;
-  walkIntersection(property, doc, is31, (node) => {
-    if (node[flag] === true) found = true;
-  });
-  return found;
-}
-
-// Copy changed inline paths only. Other consumers of a shared component
-// must retain their own required lists. Never write through a reference.
-function project(
-  schema: Schema,
-  names: Set<string>,
-  projected: Map<Schema, Schema>,
-): Schema {
-  if (!schema) return schema;
-  if (projected.has(schema)) return projected.get(schema);
-  projected.set(schema, schema);
-  let result = schema;
-  if (schema.required?.some((name) => names.has(name))) {
-    result = {
-      ...schema,
-      required: schema.required.filter((name) => !names.has(name)),
-    };
-    if (!result.required.length) delete result.required;
-  }
-  if (schema.allOf) {
-    schema.allOf.forEach((branch, i) => {
-      const child = project(branch as Schema, names, projected);
-      if (child === branch) return;
-      if (result.allOf === schema.allOf) {
-        result = { ...result, allOf: schema.allOf.slice() };
+  // Do not replace an independently addressable schema. A pointer to
+  // A/allOf/1 must keep its own required list even if A relaxes it.
+  function project(
+    owner: Schema,
+    node: Schema,
+    seen: Map<Schema, Schema>,
+  ): Schema {
+    if (!node) return node;
+    if (seen.has(node)) return seen.get(node);
+    if (
+      node !== owner &&
+      (index.alternatives.has(node) ||
+        index.addressed.has(node) ||
+        node.$id ||
+        node.$anchor ||
+        node.$dynamicAnchor)
+    )
+      return node;
+    seen.set(node, node);
+    let result = node;
+    if (node.required?.length) {
+      const required = node.required.filter((name) => !marked(owner, name));
+      if (required.length !== node.required.length) {
+        result = { ...node };
+        if (required.length) result.required = required;
+        else delete result.required;
       }
+    }
+    node.allOf?.forEach((branch, i) => {
+      const child = project(owner, branch, seen);
+      if (child === branch) return;
+      if (result.allOf === node.allOf)
+        result = { ...result, allOf: node.allOf.slice() };
       result.allOf[i] = child;
     });
+    seen.set(node, result);
+    return result;
   }
-  projected.set(schema, result);
-  return result;
-}
 
-export function projectRequired(
-  schema: Schema,
-  doc: object,
-  is31: boolean,
-  flag: Flag,
-) {
-  if (!schema.allOf && !schema.$ref) {
-    // Inspect the owner, since the same property can occur under many parents.
-    const props = schema.properties;
-    if (
-      props &&
-      schema.required?.some((name) =>
-        hasFlag(props[name] as Schema, doc, is31, flag),
-      )
-    ) {
-      schema.required = schema.required.filter(
-        (name) => !hasFlag(props[name] as Schema, doc, is31, flag),
-      );
-      if (!schema.required.length) delete schema.required;
+  for (const schema of index.nodes) {
+    // A change to required can make a previously failing alternative start
+    // coercing or deleting data. Preserve direct field handling there until
+    // validation of alternatives can isolate those writes.
+    if (index.unresolvedAlternative || index.alternatives.has(schema)) {
+      if (
+        index.transforms.has(schema) &&
+        schema.properties &&
+        !schema.allOf &&
+        !schema.oneOf &&
+        !schema.anyOf &&
+        schema.required
+      ) {
+        const required = schema.required.filter(
+          (name) => !schema.properties[name]?.[flag],
+        );
+        if (required.length) schema.required = required;
+        else delete schema.required;
+      }
+      continue;
     }
-    return;
+    if (!index.owners.has(schema) || (!schema.allOf && !schema.required))
+      continue;
+    const result = project(schema, schema, new Map());
+    if (result === schema) continue;
+    if (result.allOf) schema.allOf = result.allOf;
+    if (result.required) schema.required = result.required;
+    else delete schema.required;
   }
-  const names = new Set<string>();
-  walkIntersection(schema, doc, is31, (node, resource) => {
-    for (const name of Object.keys(node.properties ?? {})) {
-      if (hasFlag(node.properties[name] as Schema, resource, is31, flag))
-        names.add(name);
-    }
-  });
-  if (!names.size) return;
-  const result = project(schema, names, new Map());
-  if (result === schema) return;
-  if (result.allOf) schema.allOf = result.allOf;
-  if (result.required) schema.required = result.required;
-  else delete schema.required;
 }
