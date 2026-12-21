@@ -1,3 +1,4 @@
+import { decodingSchema } from './schema.traverser';
 import { OpenAPIV3, ParametersSchema, BadRequest } from '../../framework/types';
 import { dereferenceParameter, normalizeParameter } from './util';
 import Ajv from 'ajv';
@@ -179,7 +180,10 @@ export class ParametersSchemaParser {
       this.validateParameterType(path, parameter);
 
       const reqField = PARAM_TYPE[parameter.in];
-      const { name, schema } = normalizeParameter(this._ajv, parameter);
+      const { name, schema: target } = normalizeParameter(this._ajv, parameter);
+      const schema = parameter.schema?.['$ref']
+        ? (decodingSchema(this._apiDocs, target) as OpenAPIV3.SchemaObject)
+        : target;
 
       if (!schemas[reqField].properties) {
         resolvedParameterSchemas[reqField] = { properties: {} };
