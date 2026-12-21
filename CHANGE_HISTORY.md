@@ -1,3 +1,15 @@
+## 5.9.0 (2026-12-21)
+
+* fix: preserve directional requirements across composed schemas (#1305) ([83df74b](https://github.com/cdimascio/express-openapi-validator/commit/83df74b)), closes [#1305](https://github.com/cdimascio/express-openapi-validator/issues/1305)
+* bench: compare validator timing, media selection and retained heap across builds (#1298) ([e9f6278](https://github.com/cdimascio/express-openapi-validator/commit/e9f6278)), closes [#1298](https://github.com/cdimascio/express-openapi-validator/issues/1298)
+* docs: remove 5.7.2 upgrade notes from README ([3dd5257](https://github.com/cdimascio/express-openapi-validator/commit/3dd5257))
+
+### Upgrade considerations
+
+- Requests can omit `readOnly` fields and responses can omit `writeOnly` fields when the flag and requirement appear in separate inline `allOf` branches.
+- Requests that violate enclosing constraints on a discriminated schema or constraints next to a schema `$ref` in OpenAPI 3.1 may now return HTTP 400. OpenAPI 3.0 continues to ignore reference siblings.
+- Missing required bodies and unparsed JSON bodies can now return HTTP 400. Register a body parser that handles your API’s JSON media types, including vendor types, before the validator. An absent optional body can pass even when its schema requires properties.
+
 ## <small>5.8.2 (2026-12-20)</small>
 
 * fix: upgrade the OpenAPI reference parser while preserving CommonJS and Jest compatibility (#1304) ([8c0d333](https://github.com/cdimascio/express-openapi-validator/commit/8c0d333)), closes [#1304](https://github.com/cdimascio/express-openapi-validator/issues/1304)
