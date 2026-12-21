@@ -253,6 +253,34 @@ for (const openapi of ['3.0.3', '3.1.0'] as const) {
       check({ token: 'def', q: 'value' });
     });
 
+    it('rechecks open query objects after the validator is warm', () => {
+      const { doc, request, operation } = fixture();
+      const schema = { type: 'object' as const, additionalProperties: true };
+      operation.parameters = [
+        { in: 'query', name: 'filter', style: 'deepObject', explode: true, schema },
+      ];
+      const validator = new RequestValidator(doc, options);
+      const check = () => {
+        const req = request();
+        req.query = { extra: '1' };
+        req.originalUrl += '?extra=1';
+        let called = false;
+        validator.validate(req, null, () => {
+          called = true;
+        });
+        assert.ok(called);
+      };
+
+      check();
+      schema.additionalProperties = false;
+      assert.throws(check, {
+        status: 400,
+        message: "Unknown query parameter 'extra'",
+      });
+      schema.additionalProperties = true;
+      check();
+    });
+
     it('uses the matched request declaration after a method change', () => {
       const { doc, request, operation } = fixture({ 'application/vnd.item+json': object });
       const patch = { ...operation, requestBody: { content: { [json]: array } } };
