@@ -219,7 +219,8 @@ export class RequestValidator {
         this.processQueryParam(
           req.query,
           schemaProperties.query,
-          knownQueryParams,
+          knownQueryParams.names,
+          knownQueryParams.schemas,
         );
       }
 
@@ -359,26 +360,23 @@ export class RequestValidator {
     return null;
   }
 
-  private knownQueryParams(
-    schema,
-    securityParams: string[],
-  ): ReadonlySet<string> | undefined {
-    const names = new Set(securityParams);
-    for (const [key, prop] of Object.entries(schema.properties ?? {})) {
-      // An open object can consume arbitrary query keys.
-      if (prop['type'] === 'object' && prop['additionalProperties']) {
-        return undefined;
-      }
-      names.add(key);
-    }
-    return names;
+  private knownQueryParams(schema, securityParams: string[]) {
+    const properties = schema.properties ?? {};
+    const names = new Set(Object.keys(properties));
+    for (const name of securityParams) names.add(name);
+    return { names, schemas: Object.values<OpenAPIV3.SchemaObject>(properties) };
   }
 
   private processQueryParam(
     query: object,
     schema,
     knownQueryParams: ReadonlySet<string>,
+    schemas: readonly OpenAPIV3.SchemaObject[],
   ) {
+    // The names are fixed, but req.openapi.schema exposes live parameter schemas.
+    for (const prop of schemas) {
+      if (prop.type === 'object' && prop.additionalProperties) return;
+    }
     const queryParams = Object.keys(query);
     const allowedEmpty = schema.allowEmptyValue;
     for (const q of queryParams) {
