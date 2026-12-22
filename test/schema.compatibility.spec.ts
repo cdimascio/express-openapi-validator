@@ -752,3 +752,68 @@ for (const version of ['3.0.3', '3.1.0']) {
     );
   });
 }
+
+describe('OpenAPI 3.0 nullable without a local type', () => {
+  it('leaves unrelated routes and the caller’s document intact', async () => {
+    const apiSpec = {
+      openapi: '3.0.3',
+      info: { title: 'Nullable', version: '1' },
+      components: {
+        schemas: {
+          Value: {
+            nullable: true,
+            allOf: [{ type: 'object' }],
+            example: { nullable: false },
+          },
+        },
+      },
+      paths: {
+        '/health': { get: { responses: { 200: { description: 'OK' } } } },
+      },
+    };
+    const original = structuredClone(apiSpec);
+    const app = express();
+    app.use(
+      middleware({
+        apiSpec: apiSpec as OpenAPIV3.DocumentV3,
+        validateResponses: true,
+      }),
+    );
+    app.get('/health', (req, res) => {
+      res.end();
+    });
+    await request(app).get('/health').expect(200);
+    assert.deepEqual(apiSpec, original);
+  });
+
+  for (const response of [false, true]) {
+    const direction = response ? 'response' : 'request';
+    for (const nullable of [true, false]) {
+      for (const keyword of ['oneOf', 'anyOf', 'allOf', 'enum']) {
+        it(`${direction} retains ${keyword} constraints with nullable: ${nullable}`, async () => {
+          const constraint = keyword === 'enum' ? ['ok', null] : [ref('Value')];
+          const check = (value) =>
+            run('3.0.3', {
+              response,
+              schemas: { Value: literal('ok') },
+              schema: {
+                type: 'object',
+                properties: { value: { nullable, [keyword]: constraint } },
+              },
+              input: { value },
+            });
+          assert.deepEqual(await check('ok'), [200, { value: 'ok' }]);
+          for (const value of ['bad', null]) {
+            const [status, message] = await check(value);
+            if (keyword === 'enum' && value === null) {
+              assert.deepEqual([status, message], [200, { value: null }]);
+            } else {
+              assert.equal(status, response ? 500 : 400);
+              assert.match(message, /\/value must/);
+            }
+          }
+        });
+      }
+    }
+  }
+});
