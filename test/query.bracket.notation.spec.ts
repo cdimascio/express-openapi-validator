@@ -5,27 +5,15 @@ import Ajv from 'ajv';
 import { OpenAPIV3 } from '../src/framework/types';
 
 type DocumentV3 = OpenAPIV3.DocumentV3;
+type ParameterObject = OpenAPIV3.ParameterObject;
 
 describe('RequestParameterMutator - handleBracketNotationQueryFields', () => {
   const ajv = new Ajv();
   const mockApiDoc: DocumentV3 = {
     openapi: '3.0.0',
     info: { title: 'Test', version: '1.0.0' },
-    paths: {}
+    paths: {},
   };
-
-  const createMockRequest = (query: any) => ({
-    query,
-    _openapi: {
-      schema: {
-        parameters: [
-          // This simulates the parameters defined in the OpenAPI spec
-          { name: 'filter[name]', in: 'query', schema: { type: 'string' } },
-          { name: 'user', in: 'query', schema: { type: 'object' } }
-        ]
-      }
-    }
-  });
 
   const testValidationSchema = {
     body: {},
@@ -33,48 +21,49 @@ describe('RequestParameterMutator - handleBracketNotationQueryFields', () => {
       type: 'object',
       properties: {
         'filter[name]': { type: 'string' },
-        'user': { type: 'object' },
+        user: { type: 'object' },
         'user[name]': { type: 'string' },
         'user[age]': { type: 'string' },
-        'simple': { type: 'string' },
-        'another': { type: 'string' }
+        simple: { type: 'string' },
+        another: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
       },
-      additionalProperties: true
+      additionalProperties: true,
     },
     headers: {},
     params: {},
-    cookies: {}
+    cookies: {},
   };
 
+  const createMutator = () =>
+    new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
+
+  const parseQuery = (
+    query: Record<string, unknown>,
+    parameters: ParameterObject[],
+  ) => createMutator()['handleBracketNotationQueryFields'](query, parameters);
+
   it('should preserve literal bracket notation when defined in the spec', () => {
-    // Arrange
-    const req = createMockRequest({
-      'filter[name]': 'test',
-      _openapi: { schema: { parameters: [{ name: 'filter[name]', in: 'query' }] } }
-    });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
+    const result = parseQuery(
+      {
+        'filter[name]': 'test',
+      },
+      [{ name: 'filter[name]', in: 'query', schema: { type: 'string' } }],
+    );
 
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
-
-    // Assert
     expect(result).to.have.property('filter[name]', 'test');
     expect(result).to.not.have.property('filter');
   });
 
   it('should parse bracket notation as nested object when not defined in spec', () => {
-    // Arrange
-    const req = createMockRequest({
-      'user[name]': 'John',
-      'user[age]': '30',
-      _openapi: { schema: { parameters: [{ name: 'user', in: 'query', schema: { type: 'object' } }] } }
-    });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
+    const result = parseQuery(
+      {
+        'user[name]': 'John',
+        'user[age]': '30',
+      },
+      [{ name: 'user', in: 'query', schema: { type: 'object' } }],
+    );
 
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
-
-    // Assert
     expect(result).to.have.property('user');
     expect(result.user).to.deep.equal({ name: 'John', age: '30' });
     expect(result).to.not.have.property('user[name]');
@@ -82,25 +71,17 @@ describe('RequestParameterMutator - handleBracketNotationQueryFields', () => {
   });
 
   it('should handle mixed literal and nested bracket notation', () => {
-    // Arrange
-    const req = createMockRequest({
-      'filter[name]': 'test',
-      'user[age]': '30',
-      _openapi: { 
-        schema: { 
-          parameters: [
-            { name: 'filter[name]', in: 'query', schema: { type: 'string' } },
-            { name: 'user', in: 'query', schema: { type: 'object' } }
-          ] 
-        } 
-      }
-    });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
+    const result = parseQuery(
+      {
+        'filter[name]': 'test',
+        'user[age]': '30',
+      },
+      [
+        { name: 'filter[name]', in: 'query', schema: { type: 'string' } },
+        { name: 'user', in: 'query', schema: { type: 'object' } },
+      ],
+    );
 
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
-
-    // Assert
     expect(result).to.have.property('filter[name]', 'test');
     expect(result).to.have.property('user');
     expect(result.user).to.deep.equal({ age: '30' });
@@ -109,22 +90,80 @@ describe('RequestParameterMutator - handleBracketNotationQueryFields', () => {
   });
 
   it('should not modify parameters without brackets', () => {
-    // Arrange
-    const req = createMockRequest({
-      simple: 'value',
-      another: 'test',
-      _openapi: { schema: { parameters: [] } }
-    });
-    const mutator = new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
-    testValidationSchema
-    // Act
-    const result = mutator['handleBracketNotationQueryFields'](req.query);
+    const result = parseQuery(
+      {
+        simple: 'value',
+        another: 'test',
+      },
+      [],
+    );
 
-    // Assert
     expect(result).to.deep.equal({
       simple: 'value',
       another: 'test',
-      _openapi: { schema: { parameters: [] } }
     });
+  });
+
+  it('should parse a single tags[] value into an array', () => {
+    const result = parseQuery(
+      {
+        'tags[]': 'foo',
+      },
+      [
+        {
+          name: 'tags',
+          in: 'query',
+          schema: { type: 'array', items: { type: 'string' } },
+        },
+      ],
+    );
+
+    expect(result).to.deep.equal({ tags: ['foo'] });
+  });
+
+  it('should parse repeated tags[] values supplied as an array', () => {
+    const result = parseQuery(
+      {
+        'tags[]': ['foo', 'bar'],
+      },
+      [
+        {
+          name: 'tags',
+          in: 'query',
+          schema: { type: 'array', items: { type: 'string' } },
+        },
+      ],
+    );
+
+    expect(result).to.deep.equal({ tags: ['foo', 'bar'] });
+  });
+
+  it('should preserve commas and reserved characters in tags[] values', () => {
+    const result = parseQuery(
+      {
+        'tags[]': ['foo,bar', 'a&b', 'c=d'],
+      },
+      [
+        {
+          name: 'tags',
+          in: 'query',
+          schema: { type: 'array', items: { type: 'string' } },
+        },
+      ],
+    );
+
+    expect(result).to.deep.equal({ tags: ['foo,bar', 'a&b', 'c=d'] });
+  });
+
+  it('should preserve a literal tags[] parameter name when defined in the spec', () => {
+    const result = parseQuery(
+      {
+        'tags[]': 'foo',
+      },
+      [{ name: 'tags[]', in: 'query', schema: { type: 'string' } }],
+    );
+
+    expect(result).to.have.property('tags[]', 'foo');
+    expect(result).to.not.have.property('tags');
   });
 });

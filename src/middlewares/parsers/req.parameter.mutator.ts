@@ -68,7 +68,7 @@ export class RequestParameterMutator {
       url.parse(req.originalUrl).query,
     );
 
-    req.query = this.handleBracketNotationQueryFields(req.query);
+    req.query = this.handleBracketNotationQueryFields(req.query, parameters);
 
     (parameters || []).forEach((p) => {
       const parameter = dereferenceParameter(this._apiDocs, p);
@@ -462,13 +462,37 @@ export class RequestParameterMutator {
   /**
    * Handles query parameters with bracket notation.
    * @param query The query parameters object to process
+   * @param parameters The OpenAPI parameters for the current operation
    * @returns The processed query parameters object
    */
-  private handleBracketNotationQueryFields(query: { [key: string]: any }): {
+  private handleBracketNotationQueryFields(
+    query: { [key: string]: any },
+    parameters: Array<ParameterObject | ReferenceObject> = [],
+  ): {
     [key: string]: any;
   } {
-    const handler = new BracketNotationHandler(query);
+    const handler = new BracketNotationHandler(
+      query,
+      this.literalBracketQueryParamNames(parameters),
+    );
     return handler.process();
+  }
+
+  /**
+   * Collect query parameter names that contain literal brackets in the spec.
+   */
+  private literalBracketQueryParamNames(
+    parameters: Array<ParameterObject | ReferenceObject> = [],
+  ): Set<string> {
+    return new Set(
+      (parameters || [])
+        .map((parameter) => dereferenceParameter(this._apiDocs, parameter))
+        .filter(
+          (parameter) =>
+            parameter?.in === 'query' && parameter.name?.includes('['),
+        )
+        .map((parameter) => parameter.name),
+    );
   }
 }
 
@@ -479,29 +503,26 @@ export class RequestParameterMutator {
  * - Otherwise, it will be parsed as a nested object using qs.
  */
 class BracketNotationHandler {
-  // Cache for literal bracket parameters per endpoint
-  private static readonly literalBracketParamsCache = new Map<
-    string,
-    Set<string>
-  >();
-
-  constructor(private readonly query: { [key: string]: any }) {}
+  constructor(
+    private readonly query: { [key: string]: any },
+    private readonly literalBracketParams: Set<string>,
+  ) {}
 
   /**
    * Process the query parameters to handle bracket notation
    */
   public process(): { [key: string]: any } {
-    const literalBracketParams = this.getLiteralBracketParams();
-
     const query = this.query;
     Object.keys(query).forEach((key) => {
       // Only process keys that contain brackets
       if (key.includes('[')) {
         // Only process keys that do not contain literal bracket notation
-        if (!literalBracketParams.has(key)) {
-          // Use qs.parse to handle it as a nested object
+        if (!this.literalBracketParams.has(key)) {
+          // Use qs.parse to handle it as a nested object or array.
+          // Express v5's default query parser leaves keys such as "tags[]"
+          // unchanged and may supply either a string or an array of values.
           const normalizedKey = key.split('[')[0];
-          const parsed = parse(`${key}=${query[key]}`);
+          const parsed = parse(toBracketQueryString(key, query[key]));
 
           // Use the parsed value for the normalized key
           if (parsed[normalizedKey] !== undefined) {
@@ -529,56 +550,22 @@ class BracketNotationHandler {
 
     return query;
   }
+}
 
-  /**
-   * Gets a cache key for the current request's OpenAPI schema
-   * Combines path, method, and operation ID to create a key
-   */
-  private getCacheKey(): string | null {
-    const schema = this.query._openapi?.schema;
-    if (!schema) return null;
+/**
+ * Rebuild a query-string fragment for a bracketed key without joining array
+ * values or treating reserved characters in values as query delimiters.
+ */
+function toBracketQueryString(key: string, value: unknown): string {
+  const values = Array.isArray(value) ? value : [value];
+  return values
+    .map((entry) => `${key}=${encodeBracketQueryValue(entry)}`)
+    .join('&');
+}
 
-    // Use all available identifiers to ensure uniqueness
-    const path = schema.path ?? '';
-    const method = schema.method ?? '';
-    const operationId = schema.operationId ?? '';
-
-    // Combine all parts with a consistent separator
-    return `${path}|${method}|${operationId}`;
+function encodeBracketQueryValue(value: unknown): string {
+  if (value === undefined || value === null) {
+    return '';
   }
-
-  /**
-   * Gets the set of parameter names that should be treated as literal bracket notation
-   */
-  private getLiteralBracketParams(): Set<string> {
-    const cacheKey = this.getCacheKey();
-
-    if (
-      cacheKey &&
-      BracketNotationHandler.literalBracketParamsCache.has(cacheKey)
-    ) {
-      return BracketNotationHandler.literalBracketParamsCache.get(cacheKey)!;
-    }
-
-    // Get the OpenAPI parameters for the current request
-    const openApiParams = (this.query._openapi?.schema?.parameters ||
-      []) as ParameterObject[];
-
-    // Create a Set of parameter names that have literal brackets in the spec
-    const literalBracketParams = new Set<string>(
-      openApiParams
-        .filter((p) => p.in === 'query' && p.name.includes('['))
-        .map((p) => p.name),
-    );
-
-    // Cache the result for future requests to this endpoint
-    if (cacheKey) {
-      BracketNotationHandler.literalBracketParamsCache.set(
-        cacheKey,
-        literalBracketParams,
-      );
-    }
-
-    return literalBracketParams;
-  }
+  return encodeURIComponent(String(value));
 }
