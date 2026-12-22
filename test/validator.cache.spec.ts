@@ -215,6 +215,72 @@ for (const openapi of ['3.0.3', '3.1.0'] as const) {
       assert.equal(validator['middlewareCache'].size, 2);
     });
 
+    it('checks each query against the matched operation after warmup', () => {
+      const { doc, request, operation } = fixture();
+      doc.components = {
+        securitySchemes: { key: { type: 'apiKey', in: 'query', name: 'token' } },
+      };
+      operation.security = [{ key: [] }];
+      operation.parameters = [
+        { in: 'query', name: 'q', schema: { type: 'string' }, allowEmptyValue: true },
+      ];
+      const validator = new RequestValidator(doc, options);
+      const check = (query: Record<string, string>, schema = operation) => {
+        const req = request();
+        req.openapi.schema = schema;
+        req.query = query;
+        req.originalUrl += '?' + new URLSearchParams(query);
+        validator.validate(req, null, () => {});
+      };
+      check({ token: 'abc', q: '' });
+      assert.throws(() => check({ other: '1' }), {
+        status: 400, message: "Unknown query parameter 'other'",
+      });
+      assert.throws(() => check({ token: '' }), {
+        status: 400, message: "Empty value found for query parameter 'token'",
+      });
+      assert.throws(() => check({ token: 'abc' }, { responses: {} }), {
+        status: 400, message: "Unknown query parameter 'token'",
+      });
+      check({ other: '1' }, {
+        responses: {},
+        parameters: [{
+          in: 'query',
+          name: 'filters',
+          schema: { type: 'object', additionalProperties: true },
+        }],
+      });
+      check({ token: 'def', q: 'value' });
+    });
+
+    it('rechecks open query objects after the validator is warm', () => {
+      const { doc, request, operation } = fixture();
+      const schema = { type: 'object' as const, additionalProperties: true };
+      operation.parameters = [
+        { in: 'query', name: 'filter', style: 'deepObject', explode: true, schema },
+      ];
+      const validator = new RequestValidator(doc, options);
+      const check = () => {
+        const req = request();
+        req.query = { extra: '1' };
+        req.originalUrl += '?extra=1';
+        let called = false;
+        validator.validate(req, null, () => {
+          called = true;
+        });
+        assert.ok(called);
+      };
+
+      check();
+      schema.additionalProperties = false;
+      assert.throws(check, {
+        status: 400,
+        message: "Unknown query parameter 'extra'",
+      });
+      schema.additionalProperties = true;
+      check();
+    });
+
     it('uses the matched request declaration after a method change', () => {
       const { doc, request, operation } = fixture({ 'application/vnd.item+json': object });
       const patch = { ...operation, requestBody: { content: { [json]: array } } };

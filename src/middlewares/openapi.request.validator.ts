@@ -167,6 +167,13 @@ export class RequestValidator {
       this.warnUnknownQueryParametersKeyword(reqSchema)
     );
 
+    const knownQueryParams = allowUnknownQueryParameters
+      ? undefined
+      : this.knownQueryParams(
+          validator.allSchemaProperties.query,
+          securityQueryParam,
+        );
+
     return (
       req: OpenApiRequest,
       res: Response,
@@ -208,11 +215,12 @@ export class RequestValidator {
 
       mutator.modifyRequest(req);
 
-      if (!allowUnknownQueryParameters) {
+      if (knownQueryParams) {
         this.processQueryParam(
           req.query,
           schemaProperties.query,
-          securityQueryParam,
+          knownQueryParams.names,
+          knownQueryParams.schemas,
         );
       }
 
@@ -351,18 +359,24 @@ export class RequestValidator {
     }
     return null;
   }
-  private processQueryParam(query: object, schema, whiteList: string[] = []) {
-    const entries = Object.entries(schema.properties ?? {});
-    let keys = [];
-    for (const [key, prop] of entries) {
-      if (prop['type'] === 'object' && prop['additionalProperties']) {
-        // we have an object that allows additional properties
-        return;
-      }
-      keys.push(key);
+
+  private knownQueryParams(schema, securityParams: string[]) {
+    const properties = schema.properties ?? {};
+    const names = new Set(Object.keys(properties));
+    for (const name of securityParams) names.add(name);
+    return { names, schemas: Object.values<OpenAPIV3.SchemaObject>(properties) };
+  }
+
+  private processQueryParam(
+    query: object,
+    schema,
+    knownQueryParams: ReadonlySet<string>,
+    schemas: readonly OpenAPIV3.SchemaObject[],
+  ) {
+    // The names are fixed, but req.openapi.schema exposes live parameter schemas.
+    for (const prop of schemas) {
+      if (prop.type === 'object' && prop.additionalProperties) return;
     }
-    const knownQueryParams = new Set(keys);
-    whiteList.forEach((item) => knownQueryParams.add(item));
     const queryParams = Object.keys(query);
     const allowedEmpty = schema.allowEmptyValue;
     for (const q of queryParams) {
