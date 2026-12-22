@@ -8,6 +8,7 @@ import {
   augmentAjvErrors,
   ajvErrorsToValidatorError,
   findResponseContent,
+  indexResponseContent,
 } from './util';
 import {
   OpenAPIV3,
@@ -32,6 +33,11 @@ export class ResponseValidator {
   private readonly validatorsCache = new Map<
     OpenAPIV3.ResponsesObject,
     Compilation<{ [key: string]: ValidateFunction }>
+  >();
+  // Each compiled status owns its declarations. Never cache incoming headers.
+  private readonly responseContent = new WeakMap<
+    object,
+    { types: string[]; index: Map<string, string> }
   >();
   private eovOptions: ValidateResponseOpts;
   private serial: number;
@@ -134,12 +140,16 @@ export class ResponseValidator {
       });
     }
 
-    const validatorContentTypes = Object.keys(svalidator);
+    let content = this.responseContent.get(svalidator);
+    if (!content) {
+      const types = Object.keys(svalidator);
+      content = { types, index: indexResponseContent(types) };
+      this.responseContent.set(svalidator, content);
+    }
     const contentType =
-      findResponseContent(accepts, validatorContentTypes) ||
-      validatorContentTypes[0]; // take first contentType, if none found
+      findResponseContent(accepts, content.types, content.index) || content.types[0];
 
-    if (validatorContentTypes.length === 0) {
+    if (content.types.length === 0) {
       // spec specifies no content for this response
       if (body !== undefined) {
         // response contains content/body

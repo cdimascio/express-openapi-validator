@@ -147,21 +147,26 @@ export function ajvErrorsToValidatorError(
 export const deprecationWarning =
   process.env.NODE_ENV !== 'production' ? console.warn : () => {};
 
+// Preserve declaration order and the last spelling of each normalized type.
+export function indexResponseContent(expectedTypes: string[]) {
+  const index = new Map<string, string>();
+  for (const type of expectedTypes) {
+    index.set(ContentType.fromString(type).normalize(), type);
+  }
+  return index;
+}
+
 /**
- *
- * @param accepts the list of accepted media types
- * @param expectedTypes - expected media types defined in the response schema
- * @returns the content-type
+ * Match accepted media types against the declared response types.
+ * @param accepts Media types to try in order.
+ * @param expectedTypes Response declarations in specification order.
+ * @param expectedTypesMap Optional normalized index of those same declarations.
  */
 export const findResponseContent = function (
   accepts: string[],
   expectedTypes: string[],
+  expectedTypesMap = indexResponseContent(expectedTypes),
 ): string {
-  const expectedTypesMap = new Map();
-  for(let type of expectedTypes) {
-    expectedTypesMap.set(ContentType.fromString(type).normalize(), type);
-  }
-  
   // if accepts are supplied, try to find a match, and use its validator
   for (const accept of accepts) {
     const act = ContentType.fromString(accept);
