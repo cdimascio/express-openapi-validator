@@ -46,6 +46,24 @@ function checkDirections(request, response) {
 
 for (const version of ['3.0.3', '3.1.0']) {
   describe('schema composition ' + version, () => {
+    it('limits nullable normalization to untyped 3.0 schemas', () => {
+      const data = { nullable: true };
+      const schemas = {
+        Wrapper: {
+          nullable: true,
+          allOf: [{ type: 'object', nullable: false }],
+          default: { ...data },
+          'x-data': { ...data },
+        },
+        Typed: { type: 'string', nullable: true, enum: ['ok'] },
+      };
+      const expected = structuredClone(schemas);
+      if (version === '3.0.3') delete expected.Wrapper.nullable;
+      const { request, response } = prepare(version, schemas);
+      assert.deepEqual(request, expected);
+      assert.deepEqual(response, expected);
+    });
+
     it('validates composed request and response bodies end to end', async () => {
       const content = {
         'application/json': { schema: { $ref: '#/components/schemas/User' } },

@@ -90,7 +90,13 @@ export class SchemaPreprocessor {
     const index = new SchemaIndex(doc, this.is31);
     for (const parameter of parameters) index.protect(parameter);
     for (const root of roots) index.add(root);
-    for (const schema of index.nodes) removeExamples(schema);
+    for (const schema of index.nodes) {
+      removeExamples(schema);
+      // OAS 3.0 nullable only modifies a local type. Ajv rejects it
+      // without one, even when false. Leave other constraints intact.
+      if (!this.is31 && schema.type === undefined && 'nullable' in schema)
+        delete schema.nullable;
+    }
     for (const schema of index.transforms) this.handleSerDes(schema);
     projectRequired(index, direction);
   }
