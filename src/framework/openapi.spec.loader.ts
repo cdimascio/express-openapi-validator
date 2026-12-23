@@ -29,19 +29,27 @@ interface DiscoveredRoutes {
   serial: number;
 }
 
-// Keep suffixed wildcards behind static filenames and ordinary parameters.
-// A quoted wildcard name may itself contain dots. Whole-segment wildcards
-// retain their existing order.
-const routeSortKey = (route: string) => {
-  const key = route.replace(/\/:/g, '/~');
-  return key.includes('/*')
-    ? key.replace(/\/\*(?=(?:[^"/.]+|"[^/]*")\.)/g, '/\uffff')
-    : key;
-};
+// path-to-regexp prints a name bare when it is an identifier, else as a JSON string.
+const ROUTE_TOKEN = /\\.|([:*])(?:[$\p{ID_Continue}]+|"(?:[^"\\]|\\.)*")/gu;
 
+// Param and wildcard names must not affect the order, so they are dropped.
+// A wildcard before a filename extension sorts behind static filenames and
+// ordinary parameters. A quoted wildcard name may itself contain dots.
+// Whole-segment wildcards retain their existing order.
+const routeSortKey = (route: string) =>
+  route.replace(ROUTE_TOKEN, (token, kind, offset) => {
+    if (!kind) return token; // escaped literal
+    if (kind === ':') return '~';
+    return route[offset + token.length] === '.' ? '\uffff' : '*';
+  });
+
+// Sort routes by most specific to least specific i.e. static routes before dynamic
+// e.g. /users/my_route before /users/{id}
+// Exported for tests
 export const sortRoutes = (r1, r2) => {
   const e1 = routeSortKey(r1.expressRoute);
   const e2 = routeSortKey(r2.expressRoute);
+  if (e1 === e2) return 0;
   if (e1.startsWith(e2)) return -1;
   else if (e2.startsWith(e1)) return 1;
   return e1 > e2 ? 1 : -1;
