@@ -38,6 +38,6 @@ module.exports.Pets = class {
   }
 
   delete(id) {
-    return data.filter(e => e.id !== id);
+    data = data.filter(e => e.id !== id);
   }
 };

@@ -72,7 +72,10 @@ export class RequestParameterMutator {
 
     (parameters || []).forEach((p) => {
       const parameter = dereferenceParameter(this._apiDocs, p);
-      const { name, schema } = normalizeParameter(this.ajv, parameter);
+      const { name, schema: target } = normalizeParameter(this.ajv, parameter);
+      const schema = target?.['$ref']
+        ? this.parsedSchema[REQUEST_FIELDS[parameter.in]]?.properties?.[name] ?? target
+        : target;
 
       const { type } = <SchemaObject>schema;
       const { style, explode } = parameter;
@@ -103,7 +106,9 @@ export class RequestParameterMutator {
 
         if (style === 'form' && explode) {
           this.parseJsonAndMutateRequest(req, parameter.in, name);
-          this.handleFormExplode(req, name, <SchemaObject>schema, parameter);
+          // The parser also includes properties contributed by 3.1 $ref siblings.
+          const resolved = this.parsedSchema.query?.['properties']?.[name] ?? schema;
+          this.handleFormExplode(req, name, resolved, parameter);
         } else if (style === 'deepObject') {
           this.handleDeepObject(req, queryString, name, schema);
         } else if (style === 'form' && !explode && schema.type === 'object') {

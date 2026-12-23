@@ -4,13 +4,15 @@ simple example using express-openapi-validator
 
 ## Install
 
+Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+
 ```shell
-npm run deps && npm i
+npm run deps && npm ci
 ```
 
 ## Run
 
-From this `1-standard` directory, run:
+From `1-standard-oas-3.1`, run
 
 ```shell
 npm start
@@ -19,15 +21,15 @@ npm start
 ## Try
 
 ```shell
-## call ping
-curl http://localhost:3000/v1/ping
+## get one pet
+curl http://localhost:3000/v1/pets/1
 
 ## call pets
 ## the call below should return 400 since it requires additional parameters
 curl http://localhost:3000/v1/pets
 ```
 
-## Text examples
+## Request examples
 
 ### GET /pets
 

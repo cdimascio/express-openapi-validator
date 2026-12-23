@@ -10,10 +10,10 @@ module.exports = {
   },
   show: (req, res) => {
     const pet = pets.findById(req.params.id);
-    pet ? res.json(pet) : res.status(404).json({ message: 'not found' });
+    pet ? res.json(pet) : res.status(404).json({ code: 404, message: 'not found' });
   },
   destroy: (req, res) => {
-    data = pets.delete(req.params.id);
+    pets.delete(req.params.id);
     res.status(204).end();
   },
   photos: (req, res) => {

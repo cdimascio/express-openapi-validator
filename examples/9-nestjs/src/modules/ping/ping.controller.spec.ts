@@ -1,3 +1,4 @@
+import { afterEach, describe, test } from 'node:test';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
@@ -7,7 +8,7 @@ describe('PingController', () => {
   let testApplication: INestApplication;
 
   afterEach(async () => {
-    await testApplication.close();
+    await testApplication?.close();
   });
 
   describe('ping', () => {
@@ -26,6 +27,7 @@ describe('PingController', () => {
 
       await request(testApplication.getHttpServer())
         .post('/ping/GNU Terry Pratchett')
+        .expect('Allow', /GET/i)
         .expect(405, {
           name: 'Method Not Allowed',
           status: 405,

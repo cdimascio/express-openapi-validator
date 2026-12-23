@@ -14,5 +14,9 @@ jobs:
         run: npm install
       - name: Build the project
         run: npm run compile
+      - name: Check CommonJS reference loading in Jest
+        run: npx --yes jest@30 --runInBand test/compat/parser.test.cjs
+      - name: Check the ESM named import
+        run: node --input-type=module -e "import { middleware } from './dist/index.js'; if (typeof middleware !== 'function') process.exit(1)"
       - name: Test the project
         run: npm run test:all

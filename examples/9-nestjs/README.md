@@ -4,10 +4,10 @@ This example demonstrates how to use `express-openapi-validator` with [NestJS](h
 
 ## Install
 
-From this `9-nestjs` directory, run:
+From the `9-nestjs` directory, build the local validator and install the example dependencies.
 
 ```shell
-npm ci
+npm run deps && npm ci
 ```
 
 ## Run
@@ -55,7 +55,7 @@ curl --request POST \
   --data '{"pingoo": "GNU Terry Pratchett"}'|jq
 ```
 
-## Tests
+## Tests with the Node.js test runner
 
 ```shell
 npm run test

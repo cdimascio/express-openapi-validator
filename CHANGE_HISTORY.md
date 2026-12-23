@@ -1,3 +1,115 @@
+## 5.9.0 (2026-12-21)
+
+* fix: preserve directional requirements across composed schemas (#1305) ([83df74b](https://github.com/cdimascio/express-openapi-validator/commit/83df74b)), closes [#1305](https://github.com/cdimascio/express-openapi-validator/issues/1305)
+* bench: compare validator timing, media selection and retained heap across builds (#1298) ([e9f6278](https://github.com/cdimascio/express-openapi-validator/commit/e9f6278)), closes [#1298](https://github.com/cdimascio/express-openapi-validator/issues/1298)
+* docs: remove 5.7.2 upgrade notes from README ([3dd5257](https://github.com/cdimascio/express-openapi-validator/commit/3dd5257))
+
+### Upgrade considerations
+
+- Requests can omit `readOnly` fields and responses can omit `writeOnly` fields when the flag and requirement appear in separate inline `allOf` branches.
+- Requests that violate enclosing constraints on a discriminated schema or constraints next to a schema `$ref` in OpenAPI 3.1 may now return HTTP 400. OpenAPI 3.0 continues to ignore reference siblings.
+- Missing required bodies and unparsed JSON bodies can now return HTTP 400. Register a body parser that handles your API’s JSON media types, including vendor types, before the validator. An absent optional body can pass even when its schema requires properties.
+
+## <small>5.8.2 (2026-12-20)</small>
+
+* fix: upgrade the OpenAPI reference parser while preserving CommonJS and Jest compatibility (#1304) ([8c0d333](https://github.com/cdimascio/express-openapi-validator/commit/8c0d333)), closes [#1304](https://github.com/cdimascio/express-openapi-validator/issues/1304)
+* Chore/refresh examples 581 (#1303) ([3dc3c7d](https://github.com/cdimascio/express-openapi-validator/commit/3dc3c7d)), closes [#1303](https://github.com/cdimascio/express-openapi-validator/issues/1303)
+
+
+
+2026-12-20
+===================
+
+
+
+##  (2026-12-20)
+
+* fix: restore wildcard path parameters before filename extensions (#1302) ([5b0e390](https://github.com/cdimascio/express-openapi-validator/commit/5b0e390)), closes [#1302](https://github.com/cdimascio/express-openapi-validator/issues/1302)
+* v5.7.2 ([0594369](https://github.com/cdimascio/express-openapi-validator/commit/0594369))
+* v5.8.0 (#1301) ([a4e380d](https://github.com/cdimascio/express-openapi-validator/commit/a4e380d)), closes [#1301](https://github.com/cdimascio/express-openapi-validator/issues/1301)
+* perf: bound validation caches by operation and declared media type (#1291) ([fb2ae6c](https://github.com/cdimascio/express-openapi-validator/commit/fb2ae6c)), closes [#1291](https://github.com/cdimascio/express-openapi-validator/issues/1291)
+* perf: reuse compiled route matchers per middleware and routing configuration (#1290) ([6fa9cb0](https://github.com/cdimascio/express-openapi-validator/commit/6fa9cb0)), closes [#1290](https://github.com/cdimascio/express-openapi-validator/issues/1290)
+* docs: record 20-route HTTP benchmark for matcher reuse (#1292) ([42c5417](https://github.com/cdimascio/express-openapi-validator/commit/42c5417)), closes [#1292](https://github.com/cdimascio/express-openapi-validator/issues/1292)
+
+
+
+## 5.8.0 (2026-12-19)
+
+* perf: bound validation caches by operation and declared media type (#1291) ([fb2ae6c](https://github.com/cdimascio/express-openapi-validator/commit/fb2ae6c))
+
+### Performance
+
+Request and response validators now reuse cache entries across equivalent media types. In a local benchmark with 250 JSON profiles, each cache held one entry, down from 250 in 5.7.2. Plain JSON validation took 38% less time. Some fixed-profile workloads took up to 11% longer. See [#1291](https://github.com/cdimascio/express-openapi-validator/pull/1291) for measurements and limitations.
+
+### Upgrade considerations
+
+- Nested parameter references now enforce constraints consistently. Previously accepted invalid requests may return HTTP 400.
+- OpenAPI 3.1 parameter schemas honor constraints and defaults alongside `$ref`. OpenAPI 3.0 ignores sibling fields.
+- Explicit scalar types alongside referenced `anyOf` alternatives now preserve the intended type. Without an explicit sibling type, coercion can still depend on branch order.
+- Treat `req.openapi.serial` as opaque. New instances use negative values to avoid collisions with older response hooks.
+
+## 5.7.2 (2026-12-18)
+
+### Route matching
+
+[PR #1290](https://github.com/cdimascio/express-openapi-validator/pull/1290) reuses compiled route patterns across requests. No configuration changes are needed.
+
+In a [local benchmark](benchmark/route-cpu.js) with 20 GET routes, the server used **36% less CPU time per request** than v5.7.1.
+
+| Metric | v5.7.1 | With #1290 |
+| --- | ---: | ---: |
+| Server CPU time per request | 45.7 µs | 29.3 µs |
+| Throughput | 23,900 requests/s | 39,700 requests/s |
+| Client p95 latency | 0.73 ms | 0.45 ms |
+
+These are medians of six runs per version on an Apple M3 Pro with Node.js 24.0.1 and Express 5.2.1. Each run used 10 concurrent local clients, 10,000 warm-up requests and 30,000 measured requests. Traffic was evenly split across 10 static and 10 parameterized paths. The app validated requests and responses against OpenAPI 3.1 and returned small JSON objects from memory. Results will vary with route mix, handler work and I/O.
+
+##  (2026-12-13)
+
+* v5.7.1 update deps and fix audits (#1288) ([e2a8299](https://github.com/cdimascio/express-openapi-validator/commit/e2a8299)), closes [#1288](https://github.com/cdimascio/express-openapi-validator/issues/1288)
+
+
+
+##  (2026-12-13)
+
+* fix: escape literal characters in path templates (#1276) ([5591675](https://github.com/cdimascio/express-openapi-validator/commit/5591675)), closes [#1276](https://github.com/cdimascio/express-openapi-validator/issues/1276)
+* fix: handle valueless  query params (#1258) ([2548e53](https://github.com/cdimascio/express-openapi-validator/commit/2548e53)), closes [#1258](https://github.com/cdimascio/express-openapi-validator/issues/1258)
+* fix: package.json & package-lock.json to reduce vulnerabilities ([b9a6b0a](https://github.com/cdimascio/express-openapi-validator/commit/b9a6b0a))
+* fix: return attempted security scheme error ([e3f068b](https://github.com/cdimascio/express-openapi-validator/commit/e3f068b))
+* chore(deps-dev): bump ajv in /examples/3-eov-operations ([eab9ba4](https://github.com/cdimascio/express-openapi-validator/commit/eab9ba4))
+* chore(deps-dev): bump flatted from 3.3.3 to 3.4.2 in /examples/9-nestjs ([b8c952f](https://github.com/cdimascio/express-openapi-validator/commit/b8c952f))
+* chore(deps-dev): bump flatted in /examples/3-eov-operations ([2bd63e9](https://github.com/cdimascio/express-openapi-validator/commit/2bd63e9))
+* chore(deps-dev): bump morgan from 1.10.1 to 1.11.0 (#1224) ([42434fb](https://github.com/cdimascio/express-openapi-validator/commit/42434fb)), closes [#1224](https://github.com/cdimascio/express-openapi-validator/issues/1224)
+* chore(deps): bump ajv and express-openapi-validator ([acf202b](https://github.com/cdimascio/express-openapi-validator/commit/acf202b))
+* chore(deps): bump ajv from 8.17.1 to 8.18.0 in /examples/1-standard ([d01ec74](https://github.com/cdimascio/express-openapi-validator/commit/d01ec74))
+* chore(deps): bump ajv in /examples/6-multi-file-spec ([1010cc7](https://github.com/cdimascio/express-openapi-validator/commit/1010cc7))
+* chore(deps): bump body-parser from 2.3.0 to 2.4.0 in /examples/9-nestjs (#1269) ([bf8b678](https://github.com/cdimascio/express-openapi-validator/commit/bf8b678)), closes [#1269](https://github.com/cdimascio/express-openapi-validator/issues/1269)
+* chore(deps): bump body-parser, @nestjs/core, @nestjs/platform-express and @nestjs/testing (#1223) ([068a820](https://github.com/cdimascio/express-openapi-validator/commit/068a820)), closes [#1223](https://github.com/cdimascio/express-openapi-validator/issues/1223)
+* chore(deps): bump fast-uri from 3.0.6 to 3.1.4 (#1222) ([7d487b0](https://github.com/cdimascio/express-openapi-validator/commit/7d487b0)), closes [#1222](https://github.com/cdimascio/express-openapi-validator/issues/1222)
+* chore(deps): bump fast-uri in /examples/2-standard-multiple-api-specs (#1220) ([040130b](https://github.com/cdimascio/express-openapi-validator/commit/040130b)), closes [#1220](https://github.com/cdimascio/express-openapi-validator/issues/1220)
+* chore(deps): bump fast-uri in /examples/3-eov-operations (#1221) ([56b61a9](https://github.com/cdimascio/express-openapi-validator/commit/56b61a9)), closes [#1221](https://github.com/cdimascio/express-openapi-validator/issues/1221)
+* chore(deps): bump fast-uri in /examples/5-custom-operation-resolver (#1233) ([c17d005](https://github.com/cdimascio/express-openapi-validator/commit/c17d005)), closes [#1233](https://github.com/cdimascio/express-openapi-validator/issues/1233)
+* chore(deps): bump fast-uri in /examples/6-multi-file-spec (#1219) ([737d176](https://github.com/cdimascio/express-openapi-validator/commit/737d176)), closes [#1219](https://github.com/cdimascio/express-openapi-validator/issues/1219)
+* chore(deps): bump minimatch in /examples/9-nestjs ([5074b9a](https://github.com/cdimascio/express-openapi-validator/commit/5074b9a))
+* chore(deps): bump multer from 2.0.1 to 2.1.1 in /examples/1-standard ([a740f6e](https://github.com/cdimascio/express-openapi-validator/commit/a740f6e))
+* chore(deps): bump multer in /examples/2-standard-multiple-api-specs ([cbcf4e9](https://github.com/cdimascio/express-openapi-validator/commit/cbcf4e9))
+* chore(deps): bump multer in /examples/5-custom-operation-resolver ([0b53031](https://github.com/cdimascio/express-openapi-validator/commit/0b53031))
+* chore(deps): bump multer in /examples/6-multi-file-spec ([1dc4e66](https://github.com/cdimascio/express-openapi-validator/commit/1dc4e66))
+* chore(deps): bump qs from 6.14.1 to 6.14.2 in /examples/9-nestjs ([0f4ece4](https://github.com/cdimascio/express-openapi-validator/commit/0f4ece4))
+* chore(deps): bump qs from 6.14.1 to 6.15.0 in /examples/1-standard (#1141) ([606f70d](https://github.com/cdimascio/express-openapi-validator/commit/606f70d)), closes [#1141](https://github.com/cdimascio/express-openapi-validator/issues/1141)
+* chore(deps): bump qs from 6.14.2 to 6.15.2 ([d6bcbb5](https://github.com/cdimascio/express-openapi-validator/commit/d6bcbb5))
+* chore(deps): bump ws from 7.5.10 to 7.5.13 in /examples/9-nestjs (#1225) ([726e0ca](https://github.com/cdimascio/express-openapi-validator/commit/726e0ca)), closes [#1225](https://github.com/cdimascio/express-openapi-validator/issues/1225)
+* Create instructions.md ([03f1111](https://github.com/cdimascio/express-openapi-validator/commit/03f1111))
+* Remove deprecated `lodash.get` package ([3ae180b](https://github.com/cdimascio/express-openapi-validator/commit/3ae180b))
+* Update src/middlewares/openapi.security.ts ([a2b3350](https://github.com/cdimascio/express-openapi-validator/commit/a2b3350))
+* Update src/middlewares/openapi.security.ts ([130429c](https://github.com/cdimascio/express-openapi-validator/commit/130429c))
+* Update src/middlewares/openapi.security.ts ([fb2fd52](https://github.com/cdimascio/express-openapi-validator/commit/fb2fd52))
+* Update src/middlewares/openapi.security.ts ([7d46ce0](https://github.com/cdimascio/express-openapi-validator/commit/7d46ce0))
+* docs: repair contributor workflow instructions ([6436ec9](https://github.com/cdimascio/express-openapi-validator/commit/6436ec9))
+* test: cover Xquik OpenAPI 3.1 security ([2643716](https://github.com/cdimascio/express-openapi-validator/commit/2643716))
+
+
+
 ##  (2026-01-20)
 
 * upgrades multer from 1.x to 2.0.0, impacting multer.ErrorCodes type (now ErrorCode) ([d9da257](https://github.com/cdimascio/express-openapi-validator/commit/d9da257))

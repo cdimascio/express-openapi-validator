@@ -4,13 +4,15 @@ simple example using express-openapi-validator
 
 ## Install
 
+Run these commands from the example directory in a checkout of this repository. The `deps` script installs and compiles the local validator.
+
 ```shell
-npm run deps && npm i
+npm run deps && npm ci
 ```
 
 ## Run
 
-From this `1-standard` directory, run:
+From `1-standard`, run
 
 ```shell
 npm start

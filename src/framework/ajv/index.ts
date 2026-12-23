@@ -1,5 +1,3 @@
-import AjvDraft4 from 'ajv-draft-04';
-import Ajv2020 from 'ajv/dist/2020'
 import { DataValidateFunction } from 'ajv/dist/types';
 import ajvType from 'ajv/dist/vocabularies/jtd/type';
 import addFormats from 'ajv-formats';
@@ -8,42 +6,148 @@ import { AjvInstance, OpenAPIV3, Options, SerDes } from '../types';
 import * as traverse from 'json-schema-traverse';
 import { factoryAjv } from './factory';
 
+type Document = OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
+
+// Only operations with a second parameter check need to hold back transformed
+// values. Keep the assignments on this request's validation data.
+export const pendingConversions = Symbol('pendingConversions');
+
+export function compileWrapper(ajv: AjvInstance, schema: object, doc: Document) {
+  // Fragments resolve from the anonymous wrapper. Expose the transformed
+  // document to pointer lookup without re-indexing every path and resource
+  // for each operation. createValidationAjv has already indexed them once.
+  exposeDocument(schema, doc);
+  const root = ajv.schemas[''];
+  if (root?.localRefs) {
+    Object.defineProperties(schema, {
+      anchors: { value: root.localRefs },
+      $defs: { value: root.schema['$defs'] },
+    });
+  }
+  try {
+    return ajv.compile(schema);
+  } finally {
+    ajv.removeSchema(schema);
+  }
+}
+
+function exposeDocument(root: object, doc: Document) {
+  Object.defineProperties(root, {
+    paths: { value: doc.paths },
+    components: { value: doc.components },
+  });
+}
+
 interface SerDesSchema extends Partial<SerDes> {
   kind?: 'req' | 'res';
 }
 
-export function createRequestAjv(
-  openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
-  options: Options = {},
-): AjvInstance {
-  return createAjv(openApiSpec, options);
+export function removeStoplight(openApiSpec: Document) {
+  // Clean before preprocessing clones the response document. Validation
+  // consumes these processed documents and need not walk them again.
+  traverse(openApiSpec, { allKeys: true }, (schema) => {
+    if ('x-stoplight' in schema) delete schema['x-stoplight'];
+  });
 }
 
-export function createResponseAjv(
-  openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+export function createRequestAjv(
+  openApiSpec: Document,
   options: Options = {},
 ): AjvInstance {
-  return createAjv(openApiSpec, options, false);
+  const ajv = createAjv(openApiSpec, options);
+  // Preprocessing and multipart lookup also inspect non-schema objects.
+  // Only expose schema components for compilation in these consumers.
+  const schemas = openApiSpec.components?.schemas ?? {};
+  for (const [id, schema] of Object.entries(schemas)) {
+    ajv.addSchema(schema, `#/components/schemas/${id}`);
+  }
+  return ajv;
+}
+
+export function createValidationAjv(
+  openApiSpec: Document,
+  options: Options,
+  direction: 'request' | 'response' | 'constraints',
+): AjvInstance {
+  const ajv = createAjv(openApiSpec, options, direction);
+  // Component pointers are fragments of the transformed document. Registering
+  // each as a separate root makes nested references relative to the component.
+  if (ajv.opts.schemaId === 'id') {
+    // OpenAPI 3.0 has no schema identifiers. A dictionary entry named id
+    // is not a URI, and examples and extensions can contain arbitrary $id data.
+    ajv.opts.schemaId = '$id';
+    const root = {};
+    exposeDocument(root, openApiSpec);
+    ajv.addSchema(root, '');
+  } else {
+    indexDocument(ajv, openApiSpec);
+  }
+
+  return ajv;
+}
+
+function indexDocument(ajv: AjvInstance, doc: Document) {
+  // Index Schema Objects, not arbitrary examples and vendor data. Use a
+  // schema map so names like "default" are never treated as keywords.
+  const { schemas, ...components } = doc.components ?? {};
+  const resources = new Set<object>(Object.values(schemas ?? {}));
+  const seen = new Set<object>();
+  // Dictionary keys are user names, even when they resemble OpenAPI fields.
+  function collect(container: object, dictionary = false) {
+    if (seen.has(container)) return;
+    seen.add(container);
+    for (const [key, value] of Object.entries(container)) {
+      if (!value || typeof value !== 'object') continue;
+      if (dictionary) {
+        collect(value);
+      } else if (key === 'schema') {
+        resources.add(value);
+      } else if (
+        key !== 'example' && key !== 'examples' && !key.startsWith('x-')
+      ) {
+        const map =
+          container === components ||
+          key === 'headers' ||
+          key === 'content' ||
+          key === 'encoding' ||
+          key === 'responses';
+        collect(value, map);
+      }
+    }
+  }
+  collect(components);
+  if (doc.paths) collect(doc.paths, true);
+  const $defs: Record<number, object> = {};
+  let index = 0;
+  for (const resource of resources) $defs[index++] = resource;
+  const root = { $defs };
+  exposeDocument(root, doc);
+  ajv.addSchema(root, '');
+
+  // Promote document-local anchors to pointer aliases once, so that each
+  // anonymous operation wrapper can resolve them without walking the document.
+  const local = ajv.schemas[''].localRefs;
+  if (local) {
+    Object.defineProperty(root, 'anchors', { value: local });
+    for (const ref of Object.keys(local)) {
+      ajv.refs[ref] = '#/anchors/' + encodeURIComponent(ref);
+    }
+  }
 }
 
 function createAjv(
-  openApiSpec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  openApiSpec: Document,
   options: Options = {},
-  request = true,
+  direction: 'request' | 'response' | 'constraints' = 'request',
 ): AjvInstance {
   const { ajvFormats, ...ajvOptions } = options;
 
   const ajv = factoryAjv(openApiSpec.openapi, {
     ...ajvOptions,
+    // Anonymous operation wrappers must never replace the local reference root.
+    addUsedSchema: false,
     formats
   })
-
-  // Clean openApiSpec
-  traverse(openApiSpec, { allKeys: true }, <traverse.Callback>(schema => {
-    if ('x-stoplight' in schema) {
-      delete schema['x-stoplight']
-    }
-  }))
 
   // Formats will overwrite existing validation,
   // so set in order of least->most important.
@@ -73,8 +177,12 @@ function createAjv(
     });
   }
 
-  if (request) {
-    if (options.serDesMap) {
+  if (direction !== 'response') {
+    // Ajv keeps post-validation rules even after removeKeyword. Never
+    // register the modifying hook for a wire-only constraint check.
+    if (direction === 'constraints' && options.serDesMap) {
+      ajv.addKeyword('x-eov-req-serdes');
+    } else if (options.serDesMap) {
       ajv.addKeyword({
         keyword: 'x-eov-req-serdes',
         modifying: true,
@@ -89,7 +197,15 @@ function createAjv(
               return true;
             }
             try {
-              ctx.parentData[ctx.parentDataProperty] = sch.deserialize(data);
+              const value = sch.deserialize(data);
+              const pending = ctx.rootData?.[pendingConversions];
+              if (pending) {
+                pending.push(() => {
+                  ctx.parentData[ctx.parentDataProperty] = value;
+                });
+              } else {
+                ctx.parentData[ctx.parentDataProperty] = value;
+              }
             } catch (e) {
               validate.errors = [
                 {
@@ -210,15 +326,6 @@ function createAjv(
 
         return () => true;
       },
-    });
-  }
-
-  if (openApiSpec.components?.schemas) {
-    Object.entries(openApiSpec.components.schemas).forEach(([id, schema]) => {
-      ajv.addSchema(
-        openApiSpec.components.schemas[id],
-        `#/components/schemas/${id}`,
-      );
     });
   }
 
