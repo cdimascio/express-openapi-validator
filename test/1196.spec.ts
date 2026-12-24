@@ -195,3 +195,102 @@ describe('#1196 Express query parser bracket-notation arrays', () => {
     },
   );
 });
+
+['3.0.0', '3.1.0'].forEach((openapi, index) => {
+  describe(`#1196 deepObject repeated nested values - OpenAPI ${openapi}`, () => {
+    let app: AppWithServer;
+
+    const apiSpec = {
+      openapi,
+      info: { title: 'Issue 1196 deepObject', version: '1.0.0' },
+      servers: [{ url: '/v1' }],
+      paths: {
+        '/filter-string': {
+          get: {
+            parameters: [
+              {
+                name: 'filter',
+                in: 'query',
+                style: 'deepObject',
+                explode: true,
+                schema: {
+                  type: 'object',
+                  properties: {
+                    a: { type: 'string' },
+                  },
+                },
+              },
+            ],
+            responses: {
+              '200': { description: 'ok' },
+            },
+          },
+        },
+        '/filter-array': {
+          get: {
+            parameters: [
+              {
+                name: 'filter',
+                in: 'query',
+                style: 'deepObject',
+                explode: true,
+                schema: {
+                  type: 'object',
+                  properties: {
+                    a: {
+                      type: 'array',
+                      items: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            ],
+            responses: {
+              '200': { description: 'ok' },
+            },
+          },
+        },
+      },
+    };
+
+    before(async () => {
+      app = await createApp(
+        {
+          apiSpec: apiSpec as any,
+          validateRequests: true,
+          validateResponses: false,
+        },
+        3120 + index,
+        (app) => {
+          app.get(`${app.basePath}/filter-string`, (req, res) => {
+            res.json(req.query);
+          });
+          app.get(`${app.basePath}/filter-array`, (req, res) => {
+            res.json(req.query);
+          });
+        },
+      );
+    });
+
+    after(() => {
+      app.server.close();
+    });
+
+    it('should reject multiple values for a nested string property', async () => {
+      await request(app)
+        .get(`${app.basePath}/filter-string?filter[a]=one&filter[a]=two`)
+        .expect(400)
+        .then((r) => {
+          expect(r.body.errors).to.be.an('array');
+        });
+    });
+
+    it('should accept and preserve multiple values for a nested string array', async () => {
+      const res = await request(app)
+        .get(`${app.basePath}/filter-array?filter[a]=one&filter[a]=two`)
+        .expect(200);
+
+      expect(res.body.filter).to.deep.equal({ a: ['one', 'two'] });
+    });
+  });
+});

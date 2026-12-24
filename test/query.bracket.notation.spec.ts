@@ -35,13 +35,27 @@ describe('RequestParameterMutator - handleBracketNotationQueryFields', () => {
     cookies: {},
   };
 
-  const createMutator = () =>
-    new RequestParameterMutator(ajv, mockApiDoc, '/test', testValidationSchema);
-
   const parseQuery = (
     query: Record<string, unknown>,
     parameters: ParameterObject[],
-  ) => createMutator()['handleBracketNotationQueryFields'](query, parameters);
+  ) => {
+    const literalBracketQueryParams = new Set(
+      parameters
+        .filter(
+          (parameter) =>
+            parameter.in === 'query' && parameter.name.includes('['),
+        )
+        .map((parameter) => parameter.name),
+    );
+    const mutator = new RequestParameterMutator(
+      ajv,
+      mockApiDoc,
+      '/test',
+      testValidationSchema,
+      literalBracketQueryParams,
+    );
+    return mutator['handleBracketNotationQueryFields'](query);
+  };
 
   it('should preserve literal bracket notation when defined in the spec', () => {
     const result = parseQuery(

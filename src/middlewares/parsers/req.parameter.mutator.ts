@@ -44,17 +44,20 @@ export class RequestParameterMutator {
   private path: string;
   private ajv: Ajv;
   private parsedSchema: ValidationSchema;
+  private literalBracketQueryParams: ReadonlySet<string>;
 
   constructor(
     ajv: Ajv,
     apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     path: string,
     parsedSchema: ValidationSchema,
+    literalBracketQueryParams: ReadonlySet<string> = new Set(),
   ) {
     this.ajv = ajv;
     this._apiDocs = apiDocs;
     this.path = path;
     this.parsedSchema = parsedSchema;
+    this.literalBracketQueryParams = literalBracketQueryParams;
   }
 
   /**
@@ -68,7 +71,7 @@ export class RequestParameterMutator {
       url.parse(req.originalUrl).query,
     );
 
-    req.query = this.handleBracketNotationQueryFields(req.query, parameters);
+    req.query = this.handleBracketNotationQueryFields(req.query);
 
     (parameters || []).forEach((p) => {
       const parameter = dereferenceParameter(this._apiDocs, p);
@@ -462,37 +465,16 @@ export class RequestParameterMutator {
   /**
    * Handles query parameters with bracket notation.
    * @param query The query parameters object to process
-   * @param parameters The OpenAPI parameters for the current operation
    * @returns The processed query parameters object
    */
-  private handleBracketNotationQueryFields(
-    query: { [key: string]: any },
-    parameters: Array<ParameterObject | ReferenceObject> = [],
-  ): {
+  private handleBracketNotationQueryFields(query: { [key: string]: any }): {
     [key: string]: any;
   } {
     const handler = new BracketNotationHandler(
       query,
-      this.literalBracketQueryParamNames(parameters),
+      this.literalBracketQueryParams,
     );
     return handler.process();
-  }
-
-  /**
-   * Collect query parameter names that contain literal brackets in the spec.
-   */
-  private literalBracketQueryParamNames(
-    parameters: Array<ParameterObject | ReferenceObject> = [],
-  ): Set<string> {
-    return new Set(
-      (parameters || [])
-        .map((parameter) => dereferenceParameter(this._apiDocs, parameter))
-        .filter(
-          (parameter) =>
-            parameter?.in === 'query' && parameter.name?.includes('['),
-        )
-        .map((parameter) => parameter.name),
-    );
   }
 }
 
@@ -505,7 +487,7 @@ export class RequestParameterMutator {
 class BracketNotationHandler {
   constructor(
     private readonly query: { [key: string]: any },
-    private readonly literalBracketParams: Set<string>,
+    private readonly literalBracketParams: ReadonlySet<string>,
   ) {}
 
   /**

@@ -23,6 +23,7 @@ import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
 import { decodingSchema } from './parsers/schema.traverser';
 import { ParametersSchemaParser } from './parsers/schema.parse';
+import { dereferenceParameter } from './parsers/util';
 import {
   ContentType,
   ajvErrorsToValidatorError,
@@ -173,6 +174,9 @@ export class RequestValidator {
           validator.allSchemaProperties.query,
           securityQueryParam,
         );
+    const literalBracketQueryParams = this.literalBracketQueryParamNames(
+      reqSchema.parameters,
+    );
 
     return (
       req: OpenApiRequest,
@@ -211,6 +215,7 @@ export class RequestValidator {
         apiDoc,
         path,
         schemaProperties,
+        literalBracketQueryParams,
       );
 
       mutator.modifyRequest(req);
@@ -365,6 +370,19 @@ export class RequestValidator {
     const names = new Set(Object.keys(properties));
     for (const name of securityParams) names.add(name);
     return { names, schemas: Object.values<OpenAPIV3.SchemaObject>(properties) };
+  }
+
+  private literalBracketQueryParamNames(
+    parameters: Array<OpenAPIV3.ParameterObject | ReferenceObject> = [],
+  ): ReadonlySet<string> {
+    const names = new Set<string>();
+    for (const parameter of parameters || []) {
+      const resolved = dereferenceParameter(this.apiDoc, parameter);
+      if (resolved?.in === 'query' && resolved.name?.includes('[')) {
+        names.add(resolved.name);
+      }
+    }
+    return names;
   }
 
   private processQueryParam(
