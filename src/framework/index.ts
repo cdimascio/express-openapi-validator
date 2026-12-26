@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as $RefParser from './ref-parser';
 import { OpenAPISchemaValidator } from './openapi.schema.validator';
 import { BasePath } from './base.path';
-import { encodeLocalRefs } from './encode.refs';
+import { encodeInvalidRefs } from './encode.refs';
 import {
   OpenAPIFrameworkArgs,
   OpenAPIFrameworkInit,
@@ -41,7 +41,10 @@ export class OpenAPIFramework {
     });
 
     if (validateApiSpec) {
-      const apiDocValidation = validator.validate(apiDoc);
+      let apiDocValidation = validator.validate(apiDoc);
+      if (encodeInvalidRefs(apiDoc, apiDocValidation.errors)) {
+        apiDocValidation = validator.validate(apiDoc);
+      }
 
       if (apiDocValidation.errors.length) {
         console.error(`${this.loggingPrefix}Validating schema`);
@@ -87,7 +90,7 @@ export class OpenAPIFramework {
         const doc =
           $refParser.mode === 'dereference'
             ? $RefParser.dereference(absolutePath)
-            : $RefParser.bundle(absolutePath).then(encodeLocalRefs);
+            : $RefParser.bundle(absolutePath);
         return doc as Promise<OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1>;
       } else {
         throw new Error(
@@ -98,7 +101,7 @@ export class OpenAPIFramework {
     const doc =
       $refParser.mode === 'dereference'
         ? $RefParser.dereference(filePath)
-        : $RefParser.bundle(filePath).then(encodeLocalRefs);
+        : $RefParser.bundle(filePath);
     return doc as Promise<OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1>;
   }
 

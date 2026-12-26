@@ -36,3 +36,21 @@ paths:
                 type: array
                 items:
                   $ref: ./item.yaml
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                template:
+                  type: object
+                  default:
+                    $ref: '#/paths/~1items~1{color}/get'
+      responses:
+        '200':
+          description: The template
+          content:
+            application/json:
+              schema:
+                type: object
