@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as $RefParser from './ref-parser';
 import { OpenAPISchemaValidator } from './openapi.schema.validator';
 import { BasePath } from './base.path';
+import { encodeLocalRefs } from './encode.refs';
 import {
   OpenAPIFrameworkArgs,
   OpenAPIFrameworkInit,
@@ -86,7 +87,7 @@ export class OpenAPIFramework {
         const doc =
           $refParser.mode === 'dereference'
             ? $RefParser.dereference(absolutePath)
-            : $RefParser.bundle(absolutePath);
+            : $RefParser.bundle(absolutePath).then(encodeLocalRefs);
         return doc as Promise<OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1>;
       } else {
         throw new Error(
@@ -97,7 +98,7 @@ export class OpenAPIFramework {
     const doc =
       $refParser.mode === 'dereference'
         ? $RefParser.dereference(filePath)
-        : $RefParser.bundle(filePath);
+        : $RefParser.bundle(filePath).then(encodeLocalRefs);
     return doc as Promise<OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1>;
   }
 
