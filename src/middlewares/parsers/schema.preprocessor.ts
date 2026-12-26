@@ -180,10 +180,9 @@ export class SchemaPreprocessor {
           parameters.push(parameter);
           if ('$ref' in parameter) continue;
           removeExamples(parameter);
-          // Parameter decoding handles references and arrays independently.
+          // Parameter decoding handles references independently.
           const schema = parameter.schema;
-          if (schema && !('$ref' in schema) && !schema['items'])
-            roots.push(schema);
+          if (schema && !('$ref' in schema)) roots.push(schema);
         }
       }
     }
