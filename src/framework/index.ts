@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as $RefParser from './ref-parser';
 import { OpenAPISchemaValidator } from './openapi.schema.validator';
 import { BasePath } from './base.path';
+import { encodeInvalidRefs } from './encode.refs';
 import {
   OpenAPIFrameworkArgs,
   OpenAPIFrameworkInit,
@@ -40,7 +41,10 @@ export class OpenAPIFramework {
     });
 
     if (validateApiSpec) {
-      const apiDocValidation = validator.validate(apiDoc);
+      let apiDocValidation = validator.validate(apiDoc);
+      if (encodeInvalidRefs(apiDoc, apiDocValidation.errors)) {
+        apiDocValidation = validator.validate(apiDoc);
+      }
 
       if (apiDocValidation.errors.length) {
         console.error(`${this.loggingPrefix}Validating schema`);
