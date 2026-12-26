@@ -1,0 +1,38 @@
+openapi: 3.0.3
+info:
+  title: Shared files bundled under a templated path
+  version: 1.0.0
+servers:
+  - url: /v1
+paths:
+  /items/{color}:
+    get:
+      parameters:
+        - in: path
+          name: color
+          required: true
+          schema:
+            $ref: ./color.yaml
+      responses:
+        '200':
+          description: One item
+          content:
+            application/json:
+              schema:
+                $ref: ./item.yaml
+  /items:
+    get:
+      parameters:
+        - in: query
+          name: color
+          schema:
+            $ref: ./color.yaml
+      responses:
+        '200':
+          description: All items
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: ./item.yaml
