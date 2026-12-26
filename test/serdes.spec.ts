@@ -619,6 +619,7 @@ describe('serdes array parameter constraints', () => {
     schema: object,
     referenced = false,
     validateRequests = {},
+    unrelated = false,
   ) {
     const $ref = '#/components/schemas/Dates';
     const apiSpec = {
@@ -629,6 +630,9 @@ describe('serdes array parameter constraints', () => {
           get: {
             parameters: [
               { name: 'q', in: 'query', schema: referenced ? { $ref } : schema },
+              ...(unrelated
+                ? [{ name: 'other', in: 'query', schema: { ...dates, uniqueItems: true } }]
+                : []),
             ],
             responses: { 200: { description: 'OK' } },
           },
@@ -648,7 +652,7 @@ describe('serdes array parameter constraints', () => {
       const { q } = req.query as any;
       res.json(
         Array.isArray(q)
-          ? q.map((d) => d instanceof Date && d.toISOString())
+          ? q.map((d) => (d instanceof Date ? d.toISOString() : d))
           : q,
       );
     });
@@ -693,6 +697,66 @@ describe('serdes array parameter constraints', () => {
       await get([utc, offset]).expect(400, /must contain at least 1 valid item/);
     });
   }
+
+  for (const openapi of ['3.0.3', '3.1.0']) {
+    for (const referenced of [false, true]) {
+      // An unrelated parameter must not decide how the others are validated.
+      for (const unrelated of [false, true]) {
+        const kind = `${referenced ? 'a referenced' : 'an inline'} schema in ${openapi}${unrelated ? ' next to a uniqueItems array' : ''}`;
+        const connect = (schema: object) =>
+          client(openapi, schema, referenced, {}, unrelated);
+        const plain = { type: 'string' };
+        const nineties = {
+          allOf: [item, { type: 'string', pattern: '^1999' }],
+        };
+        const old = '1999-01-01T00:00:00Z';
+
+        it(`checks every oneOf alternative on the original value of ${kind}`, async () => {
+          const oneOf = [item, plain];
+          await connect({ type: 'array', items: { oneOf } })([utc, later])
+            .expect(400, /q\/0 must match exactly one schema in oneOf/);
+          await connect({ oneOf: [dates, { type: 'array', items: plain }] })([utc, later])
+            .expect(400, /q must match exactly one schema in oneOf/);
+          await connect({ oneOf })(utc)
+            .expect(400, /q must match exactly one schema in oneOf/);
+          await connect({ type: 'array', items: { oneOf: [item, { type: 'string', maxLength: 3 }] } })([utc, 'abc'])
+            .expect(200, ['2020-01-01T00:00:00.000Z', 'abc']);
+        });
+
+        it(`discards the conversions of a failed anyOf alternative of ${kind}`, async () => {
+          const anyOf = [nineties, plain];
+          await connect({ type: 'array', items: { anyOf } })([utc, old])
+            .expect(200, [utc, '1999-01-01T00:00:00.000Z']);
+          // The first item converts before the second one fails.
+          await connect({
+            anyOf: anyOf.map((items) => ({ type: 'array', items })),
+          })([old, utc]).expect(200, [old, utc]);
+          await connect({ anyOf })(utc).expect(200, JSON.stringify(utc));
+        });
+      }
+    }
+  }
+
+  it('rejects an item matching both oneOf branches', async () => {
+    const get = client('3.0.3', {
+      type: 'array',
+      items: { oneOf: [item, { type: 'string' }] },
+    });
+    await get([utc]).expect(400, /must match exactly one schema in oneOf/);
+  });
+
+  it('discards conversions from a failed anyOf branch', async () => {
+    const get = client('3.0.3', {
+      type: 'array',
+      items: {
+        anyOf: [
+          { allOf: [item, { type: 'string', pattern: '^1999' }] },
+          { type: 'string' },
+        ],
+      },
+    });
+    await get([utc]).expect(200, [utc]);
+  });
 
   it('does not restore a property dropped by removeAdditional', async () => {
     const get = client(

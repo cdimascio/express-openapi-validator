@@ -21,10 +21,7 @@ import {
 } from '../framework/types';
 import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
-import {
-  checksDeserializedItems,
-  decodingSchema,
-} from './parsers/schema.traverser';
+import { decodingSchema, needsOriginalValues } from './parsers/schema.traverser';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
   ContentType,
@@ -161,7 +158,7 @@ export class RequestValidator {
       !!validateConstraints ||
       Object.values(parameters)
         .flatMap((location) => Object.values(location['properties'] ?? {}))
-        .some((schema) => checksDeserializedItems(apiDoc, is31, schema));
+        .some((schema) => needsOriginalValues(apiDoc, is31, schema));
     const securityQueryParam = Security.queryParam(apiDoc, reqSchema);
     const validator = new Validator(
       apiDoc,

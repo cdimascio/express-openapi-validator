@@ -1,4 +1,6 @@
-import { DataValidateFunction } from 'ajv/dist/types';
+import { _, not } from 'ajv/dist/compile/codegen';
+import N from 'ajv/dist/compile/names';
+import { CodeKeywordDefinition, DataValidateFunction } from 'ajv/dist/types';
 import ajvType from 'ajv/dist/vocabularies/jtd/type';
 import addFormats from 'ajv-formats';
 import { formats } from './formats';
@@ -8,8 +10,8 @@ import { factoryAjv } from './factory';
 
 type Document = OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
 
-// Only operations with a second parameter check, or array constraints that Ajv
-// checks after the items, need to hold back transformed values. Keep the
+// Only operations with a second parameter check, or a keyword that Ajv checks
+// after a transformation, need to hold back transformed values. Keep the
 // assignments on this request's validation data.
 export const pendingConversions = Symbol('pendingConversions');
 
@@ -37,6 +39,35 @@ function exposeDocument(root: object, doc: Document) {
     paths: { value: doc.paths },
     components: { value: doc.components },
   });
+}
+
+// A subschema of these keywords can fail while the whole schema is valid.
+const alternatives = ['anyOf', 'oneOf', 'not', 'if', 'contains'];
+
+// Drop the conversions that a failed subschema held back. Extend the code of
+// the existing rules, so that they keep their place in Ajv's rule order.
+function discardFailedConversions(ajv: AjvInstance) {
+  for (const keyword of alternatives) {
+    const rule = ajv.RULES.all[keyword];
+    if (!rule || typeof rule === 'boolean') continue;
+    const definition = rule.definition as CodeKeywordDefinition;
+    const { code } = definition;
+    definition.code = (cxt, ruleType) => {
+      const { gen } = cxt;
+      const key = gen.scopeValue('obj', { ref: pendingConversions });
+      const pending = gen.const('pending', _`${N.rootData}?.[${key}]`);
+      const subschema = cxt.subschema;
+      cxt.subschema = (application, valid) => {
+        const held = gen.const('held', _`${pending}?.length`);
+        const result = subschema.call(cxt, application, valid);
+        gen.if(_`${pending} && ${not(valid)}`, () =>
+          gen.assign(_`${pending}.length`, held),
+        );
+        return result;
+      };
+      code(cxt, ruleType);
+    };
+  }
 }
 
 interface SerDesSchema extends Partial<SerDes> {
@@ -227,6 +258,7 @@ function createAjv(
           return validate;
         },
       });
+      discardFailedConversions(ajv);
     }
     ajv.removeKeyword('readOnly');
     ajv.addKeyword({
