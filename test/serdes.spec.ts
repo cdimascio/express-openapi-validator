@@ -76,6 +76,9 @@ describe('serdes', () => {
               ...toSummary('req.query.date-time-from-inline', req.query['date-time-from-inline']),
               ...toSummary('req.query.date-time-from-schema', req.query['date-time-from-schema']),
             },
+            dates: ['date-times', 'date-times-csv'].map((name) =>
+              (req.query[name] as any)?.map((d) => d instanceof Date && d.toISOString()),
+            ),
           });
         });
         app.post([`${app.basePath}/users`], (req, res) => {
@@ -132,6 +135,23 @@ describe('serdes', () => {
         expect(r.body.summary['req.query.date-time-from-schema'].typeof).to.equal("object");
         expect(r.body.summary['req.query.date-time-from-inline'].value).to.equal("2019-11-20T01:11:54.930Z");
         expect(r.body.summary['req.query.date-time-from-inline'].typeof).to.equal("object");
+      }));
+
+  it('should deserialize the items of array query parameters', async () => {
+    const dates = ['2019-11-20T01:11:54.930Z', '2020-11-20T01:11:54.930Z'];
+    const [first, second] = dates.map(encodeURIComponent);
+    const r = await request(app)
+      .get(`${app.basePath}/users/5fdefd13a6640bb5fb5fa925?date-times=${first}&date-times=${second}&date-times-csv=${first},${second}`)
+      .expect(200);
+    expect(r.body.dates).to.deep.equal([dates, dates]);
+  });
+
+  it('should reject an array query parameter with a badly formatted item', async () =>
+    request(app)
+      .get(`${app.basePath}/users/5fdefd13a6640bb5fb5fa925?date-times=nope`)
+      .expect(400)
+      .then((r) => {
+        expect(r.body.message).to.equal('request/query/date-times/0 must match format "date-time"');
       }));
 
   it('should POST also works with deserialize on request then serialize en response', async () =>
