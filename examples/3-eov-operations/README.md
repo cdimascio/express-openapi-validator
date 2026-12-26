@@ -1,6 +1,17 @@
-# example
+# Route requests with `operationHandlers`
 
-example using express-openapi-validator with auto-wiring via `operationHandlers`
+[app.js](./app.js) sets `operationHandlers` to the example directory. The
+validator uses [api.yaml](./api.yaml) to find each handler relative to that
+directory. You don't need to register a separate Express route.
+
+| Request | Handler module | Export |
+| --- | --- | --- |
+| `GET /v1/ping` | [routes/ping.js](./routes/ping.js) | `operationId: ping` |
+| `GET /v1/pets` | [routes/pets.js](./routes/pets.js) | `x-eov-operation-id: pets#list` |
+
+The `x-eov-operation-handler` field selects the module. If you supply both
+`x-eov-operation-id` and `operationId`, the validator uses `x-eov-operation-id`
+to select the export.
 
 ## Install
 
@@ -18,13 +29,26 @@ From `3-eov-operations`, run
 npm start
 ```
 
-## Try
+## Try the routes
+
+In another terminal, check that the ping handler returns `pong`:
 
 ```shell
-## call ping
-curl http://localhost:3000/v1/ping
-
-## call pets
-## the call below should return 400 since it requires additional parameters
-curl http://localhost:3000/v1/pets
+curl -i http://localhost:3000/v1/ping
 ```
+
+The pets endpoint requires `type` (`dog` or `cat`) and `limit` (1 through 20).
+Quote the URL so the shell passes both parameters to curl.
+
+```shell
+curl -i 'http://localhost:3000/v1/pets?type=dog&limit=1'
+```
+
+This returns HTTP 200 and a JSON array with one dog. Now omit both parameters:
+
+```shell
+curl -i http://localhost:3000/v1/pets
+```
+
+The validator returns HTTP 400 before calling the handler. You can inspect
+the full specification at [http://localhost:3000/spec](http://localhost:3000/spec).
