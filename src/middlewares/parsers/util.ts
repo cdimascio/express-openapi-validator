@@ -54,9 +54,9 @@ function applyParameterStyle(param: OpenAPIV3.ParameterObject) {
       param.style = 'simple';
     } else if (param.in === 'query') {
       param.style = 'form';
-    } else if (param.style === 'header') {
+    } else if (param.in === 'header') {
       param.style = 'simple';
-    } else if (param.style === 'cookie') {
+    } else if (param.in === 'cookie') {
       param.style = 'form';
     }
   }
@@ -68,11 +68,11 @@ function applyParameterExplode(param: OpenAPIV3.ParameterObject) {
       param.explode = false;
     } else if (param.in === 'query') {
       param.explode = true;
-    } else if (param.style === 'header') {
+    } else if (param.in === 'header') {
       param.explode = false;
-    } else if (param.style === 'cookie') {
-      param.explode = true;
     }
+    // Leave cookies unset. A cookie name can be sent only once, so an array
+    // can only arrive as one comma separated value (ids=1,2,3).
   }
 }
 
