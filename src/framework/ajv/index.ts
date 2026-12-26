@@ -8,8 +8,9 @@ import { factoryAjv } from './factory';
 
 type Document = OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
 
-// Only operations with a second parameter check need to hold back transformed
-// values. Keep the assignments on this request's validation data.
+// Only operations with a second parameter check, or array constraints that Ajv
+// checks after the items, need to hold back transformed values. Keep the
+// assignments on this request's validation data.
 export const pendingConversions = Symbol('pendingConversions');
 
 export function compileWrapper(ajv: AjvInstance, schema: object, doc: Document) {
@@ -201,7 +202,9 @@ function createAjv(
               const pending = ctx.rootData?.[pendingConversions];
               if (pending) {
                 pending.push(() => {
-                  ctx.parentData[ctx.parentDataProperty] = value;
+                  // removeAdditional may have dropped the property since.
+                  if (ctx.parentDataProperty in ctx.parentData)
+                    ctx.parentData[ctx.parentDataProperty] = value;
                 });
               } else {
                 ctx.parentData[ctx.parentDataProperty] = value;

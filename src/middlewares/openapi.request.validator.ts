@@ -21,7 +21,10 @@ import {
 } from '../framework/types';
 import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
-import { decodingSchema } from './parsers/schema.traverser';
+import {
+  checksDeserializedItems,
+  decodingSchema,
+} from './parsers/schema.traverser';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
   ContentType,
@@ -153,6 +156,12 @@ export class RequestValidator {
         apiDoc,
       );
     }
+    const is31 = apiDoc.openapi.startsWith('3.1.');
+    const deferConversions =
+      !!validateConstraints ||
+      Object.values(parameters)
+        .flatMap((location) => Object.values(location['properties'] ?? {}))
+        .some((schema) => checksDeserializedItems(apiDoc, is31, schema));
     const securityQueryParam = Security.queryParam(apiDoc, reqSchema);
     const validator = new Validator(
       apiDoc,
@@ -283,7 +292,7 @@ export class RequestValidator {
       );
 
       const validatorBody = discriminatorValidator ?? validator.validatorBody;
-      const conversions: Array<() => void> = validateConstraints ? [] : undefined;
+      const conversions: Array<() => void> = deferConversions ? [] : undefined;
       if (conversions) data[pendingConversions] = conversions;
       const valid = validator.validatorGeneral(data);
       const constraintErrors =

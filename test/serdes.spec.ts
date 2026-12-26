@@ -1,7 +1,10 @@
 import * as path from 'path';
 import { expect } from 'chai';
+import * as express from 'express';
 import * as request from 'supertest';
 import { createApp } from './common/app';
+import { middleware } from '../src';
+import { OpenAPIV3 } from '../src/framework/types';
 
 import { date, dateTime } from '../src/framework/base.serdes';
 
@@ -601,4 +604,112 @@ describe('serdes with array type string-list', () => {
       }));
 });
 
+describe('serdes array parameter constraints', () => {
+  const item = { type: 'string', format: 'date-time' };
+  const dates = { type: 'array', items: item };
+  // The first two strings are the same instant.
+  const [utc, offset, later] = [
+    '2020-01-01T00:00:00Z',
+    '2020-01-01T01:00:00+01:00',
+    '2021-01-01T00:00:00Z',
+  ];
 
+  function client(
+    openapi: string,
+    schema: object,
+    referenced = false,
+    validateRequests = {},
+  ) {
+    const $ref = '#/components/schemas/Dates';
+    const apiSpec = {
+      openapi,
+      info: { title: 'Array parameters', version: '1' },
+      paths: {
+        '/items': {
+          get: {
+            parameters: [
+              { name: 'q', in: 'query', schema: referenced ? { $ref } : schema },
+            ],
+            responses: { 200: { description: 'OK' } },
+          },
+        },
+      },
+      components: { schemas: referenced ? { Dates: schema } : {} },
+    };
+    const app = express();
+    app.use(
+      middleware({
+        apiSpec: apiSpec as unknown as OpenAPIV3.DocumentV3,
+        serDes: [dateTime],
+        validateRequests,
+      }),
+    );
+    app.get('/items', (req, res) => {
+      const { q } = req.query as any;
+      res.json(
+        Array.isArray(q)
+          ? q.map((d) => d instanceof Date && d.toISOString())
+          : q,
+      );
+    });
+    app.use(((err, _req, res, _next) => {
+      res.status(err.status || 500).send(err.message);
+    }) as express.ErrorRequestHandler);
+    return (q: string | string[]) => request(app).get('/items').query({ q });
+  }
+
+  for (const openapi of ['3.0.3', '3.1.0']) {
+    for (const referenced of [false, true]) {
+      const kind = `${referenced ? 'a referenced' : 'an inline'} array in ${openapi}`;
+
+      it(`evaluates uniqueItems on the original strings of ${kind}`, async () => {
+        const get = client(openapi, { ...dates, uniqueItems: true }, referenced);
+        const instant = '2020-01-01T00:00:00.000Z';
+        await get([utc, offset]).expect(200, [instant, instant]);
+        await get([utc, utc]).expect(400, /must NOT have duplicate items/);
+        await get([utc, 'nope']).expect(400, /q\/1 must match format/);
+      });
+
+      it(`checks every allOf member on the original strings of ${kind}`, async () => {
+        const items = { allOf: [item, { type: 'string', maxLength: 20 }] };
+        const get = client(openapi, { type: 'array', items }, referenced);
+        await get([utc, later]).expect(200, [
+          '2020-01-01T00:00:00.000Z',
+          '2021-01-01T00:00:00.000Z',
+        ]);
+        await get([utc, offset]).expect(400, /more than 20 characters/);
+      });
+    }
+  }
+
+  for (const referenced of [false, true]) {
+    it(`evaluates contains on the original strings of ${referenced ? 'a referenced' : 'an inline'} array`, async () => {
+      const contains = { type: 'string', pattern: '^2021' };
+      const get = client('3.1.0', { ...dates, contains }, referenced);
+      await get([utc, later]).expect(200, [
+        '2020-01-01T00:00:00.000Z',
+        '2021-01-01T00:00:00.000Z',
+      ]);
+      await get([utc, offset]).expect(400, /must contain at least 1 valid item/);
+    });
+  }
+
+  it('does not restore a property dropped by removeAdditional', async () => {
+    const get = client(
+      '3.0.3',
+      {
+        allOf: [
+          { type: 'object', properties: { at: item, dates } },
+          {
+            type: 'object',
+            properties: { name: { type: 'string' } },
+            additionalProperties: false,
+          },
+        ],
+      },
+      false,
+      { removeAdditional: true },
+    );
+    await get(JSON.stringify({ at: utc, name: 'n' })).expect(200, { name: 'n' });
+  });
+});
