@@ -1,0 +1,58 @@
+openapi: 3.1.0
+info:
+  title: OpenAPI 3.1 type array serialization
+  version: 1.0.0
+servers:
+  - url: /v1
+paths:
+  /array-of-date-times:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: ['array', 'null']
+                items:
+                  type: object
+                  properties:
+                    created_at:
+                      type: string
+                      format: date-time
+                    id:
+                      type: integer
+  /single-type-array:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: ['array']
+                items:
+                  type: object
+                  properties:
+                    created_at:
+                      type: string
+                      format: date-time
+                    id:
+                      type: integer
+  /string-type-array:
+    get:
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    created_at:
+                      type: string
+                      format: date-time
+                    id:
+                      type: integer

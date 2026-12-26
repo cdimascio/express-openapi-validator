@@ -5,7 +5,8 @@ export type Schema = Omit<
   OpenAPIV3.CompositionSchemaObject,
   'type' | 'allOf' | 'oneOf' | 'anyOf' | 'properties'
 > & {
-  type?: OpenAPIV3.SchemaObject['type'];
+  // OpenAPI 3.1 allows an array of types, e.g. ["array", "null"].
+  type?: OpenAPIV3.SchemaObject['type'] | string[];
   $ref?: string;
   $id?: string;
   $anchor?: string;
@@ -39,6 +40,12 @@ export function localTarget<T = Schema>(
   return node as T;
 }
 
+// OpenAPI 3.1 expresses multiple types as an array, so "array" can be one
+// of the allowed types rather than the whole type value.
+function isArrayType(type: Schema['type']): boolean {
+  return type === 'array' || (Array.isArray(type) && type.includes('array'));
+}
+
 // The original walker selected one child keyword. Keep that selection only
 // for existing transformations. Discovering more schemas must not activate
 // a serializer/deserializer in a branch Ajv may later reject.
@@ -47,7 +54,7 @@ function transformationPath(schema: Schema) {
   if (schema.allOf) return 'allOf';
   if (schema.oneOf) return 'oneOf';
   if (schema.anyOf) return 'anyOf';
-  if (schema.type === 'array' && schema.items) return 'items';
+  if (isArrayType(schema.type) && schema.items) return 'items';
   if (schema.properties) return 'properties';
   return 'additionalProperties';
 }
