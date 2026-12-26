@@ -1,3 +1,15 @@
+## <small>5.9.1 (2026-12-26)</small>
+
+* fix: apply default style to header and cookie array parameters (#1314) ([a78584a](https://github.com/cdimascio/express-openapi-validator/commit/a78584a)), closes [#1314](https://github.com/cdimascio/express-openapi-validator/issues/1314) [#1313](https://github.com/cdimascio/express-openapi-validator/issues/1313)
+* fix: encode bundled references into templated paths (#1316) ([67cc206](https://github.com/cdimascio/express-openapi-validator/commit/67cc206)), closes [#1316](https://github.com/cdimascio/express-openapi-validator/issues/1316)
+* fix: ignore OpenAPI 3.0 nullable without a local type (#1309) ([12334cc](https://github.com/cdimascio/express-openapi-validator/commit/12334cc)), closes [#1309](https://github.com/cdimascio/express-openapi-validator/issues/1309)
+* fix: preserve literal bracketed query parameter names (#1285) ([f7252a6](https://github.com/cdimascio/express-openapi-validator/commit/f7252a6)), closes [#1285](https://github.com/cdimascio/express-openapi-validator/issues/1285)
+* fix(3.1): serialize array items when type is an array of types (#1177) (#1312) ([0f547ba](https://github.com/cdimascio/express-openapi-validator/commit/0f547ba)), closes [#1177](https://github.com/cdimascio/express-openapi-validator/issues/1177) [#1312](https://github.com/cdimascio/express-openapi-validator/issues/1312)
+* perf: precompute allowed query parameter names per request validator (#1308) ([3accc95](https://github.com/cdimascio/express-openapi-validator/commit/3accc95)), closes [#1308](https://github.com/cdimascio/express-openapi-validator/issues/1308)
+* perf: reuse declared response media type lookups per status (#1307) ([0e88770](https://github.com/cdimascio/express-openapi-validator/commit/0e88770)), closes [#1307](https://github.com/cdimascio/express-openapi-validator/issues/1307)
+
+
+
 ## 5.9.0 (2026-12-21)
 
 * fix: preserve directional requirements across composed schemas (#1305) ([83df74b](https://github.com/cdimascio/express-openapi-validator/commit/83df74b)), closes [#1305](https://github.com/cdimascio/express-openapi-validator/issues/1305)
