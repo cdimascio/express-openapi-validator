@@ -1,6 +1,6 @@
 import { _, not } from 'ajv/dist/compile/codegen';
 import N from 'ajv/dist/compile/names';
-import { CodeKeywordDefinition, DataValidateFunction } from 'ajv/dist/types';
+import { CodeKeywordDefinition, DataValidateFunction, DataValidationCxt } from 'ajv/dist/types';
 import ajvType from 'ajv/dist/vocabularies/jtd/type';
 import addFormats from 'ajv-formats';
 import { formats } from './formats';
@@ -14,6 +14,106 @@ type Document = OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
 // after a transformation, need to hold back transformed values. Keep the
 // assignments on this request's validation data.
 export const pendingConversions = Symbol('pendingConversions');
+
+interface Conversion {
+  context: DataValidationCxt;
+  value: unknown;
+  previous?: Conversion;
+  items?: Conversion[];
+  index: number;
+}
+
+// Keep transformed values separate from the inputs Ajv validates. The log
+// lets a failed alternative undo just its own writes, including overwrites.
+export class PendingConversions {
+  private readonly latest = new Map<string, Conversion>();
+  // Array indices are local to their parent. Avoid hashing an instance path
+  // for every item, including repeated conversions of the same item.
+  private arrays?: Map<object, Conversion[]>;
+  private lastArray?: object;
+  private lastItems?: Conversion[];
+  private readonly log: Conversion[] = [];
+
+  // Hide successful oneOf siblings, preserving any outer allOf chain.
+  private readonly branches: { group: number; start: number }[] = [];
+
+  enterBranch(group: number) {
+    this.branches.push({ group, start: this.length });
+  }
+
+  leaveBranch() {
+    this.branches.pop();
+  }
+
+  get length() {
+    return this.log.length;
+  }
+
+  convert(ctx: DataValidationCxt, data: string, codec: SerDesSchema) {
+    const { parentData, parentDataProperty } = ctx;
+    let items: Conversion[];
+    if (typeof parentDataProperty === 'number' && Array.isArray(parentData)) {
+      // Ajv usually visits consecutive items from the same array.
+      if (parentData !== this.lastArray) {
+        this.arrays ??= new Map();
+        this.lastArray = parentData;
+        this.lastItems = this.arrays.get(parentData);
+        if (!this.lastItems) {
+          this.lastItems = [];
+          this.arrays.set(parentData, this.lastItems);
+        }
+      }
+      items = this.lastItems;
+    }
+    const previous = items
+      ? items[parentDataProperty]
+      : this.latest.get(ctx.instancePath);
+    let visible = previous;
+    for (let i = this.branches.length - 1; visible && i >= 0; i--) {
+      const { group, start } = this.branches[i];
+      while (visible && visible.index >= group && visible.index < start)
+        visible = visible.previous;
+    }
+    const input = visible ? visible.value : data;
+    // Direct deserialization only runs on strings, e.g. never on a Date.
+    if (typeof input !== 'string') return;
+    const entry = {
+      context: ctx,
+      value: codec.deserialize(input),
+      previous,
+      items,
+      index: this.length,
+    };
+    this.log.push(entry);
+    if (items) items[parentDataProperty] = entry;
+    else this.latest.set(ctx.instancePath, entry);
+  }
+
+  rollback(length: number) {
+    while (this.log.length > length) {
+      const { context, previous, items } = this.log.pop();
+      if (items) items[context.parentDataProperty] = previous;
+      else if (previous) this.latest.set(context.instancePath, previous);
+      else this.latest.delete(context.instancePath);
+    }
+  }
+
+  apply() {
+    // Visit conversions, not the full index range of sparse arrays.
+    for (let i = 0; i < this.log.length; i++) {
+      const entry = this.log[i];
+      if (entry.previous) continue;
+      const { context, items } = entry;
+      const latest = items
+        ? items[context.parentDataProperty]
+        : this.latest.get(context.instancePath);
+      const { parentData, parentDataProperty } = latest.context;
+      // removeAdditional may have dropped the property since.
+      if (parentDataProperty in parentData)
+        parentData[parentDataProperty] = latest.value;
+    }
+  }
+}
 
 export function compileWrapper(ajv: AjvInstance, schema: object, doc: Document) {
   // Fragments resolve from the anonymous wrapper. Expose the transformed
@@ -56,12 +156,17 @@ function discardFailedConversions(ajv: AjvInstance) {
       const { gen } = cxt;
       const key = gen.scopeValue('obj', { ref: pendingConversions });
       const pending = gen.const('pending', _`${N.rootData}?.[${key}]`);
+      const group = keyword === 'oneOf'
+        ? gen.const('group', _`${pending}?.length`)
+        : undefined;
       const subschema = cxt.subschema;
       cxt.subschema = (application, valid) => {
         const held = gen.const('held', _`${pending}?.length`);
+        if (group) gen.code(_`${pending}?.enterBranch(${group})`);
         const result = subschema.call(cxt, application, valid);
+        if (group) gen.code(_`${pending}?.leaveBranch()`);
         gen.if(_`${pending} && ${not(valid)}`, () =>
-          gen.assign(_`${pending}.length`, held),
+          gen.code(_`${pending}.rollback(${held})`),
         );
         return result;
       };
@@ -229,17 +334,9 @@ function createAjv(
               return true;
             }
             try {
-              const value = sch.deserialize(data);
-              const pending = ctx.rootData?.[pendingConversions];
-              if (pending) {
-                pending.push(() => {
-                  // removeAdditional may have dropped the property since.
-                  if (ctx.parentDataProperty in ctx.parentData)
-                    ctx.parentData[ctx.parentDataProperty] = value;
-                });
-              } else {
-                ctx.parentData[ctx.parentDataProperty] = value;
-              }
+              const pending: PendingConversions = ctx.rootData?.[pendingConversions];
+              if (pending) pending.convert(ctx, data, sch);
+              else ctx.parentData[ctx.parentDataProperty] = sch.deserialize(data);
             } catch (e) {
               validate.errors = [
                 {
