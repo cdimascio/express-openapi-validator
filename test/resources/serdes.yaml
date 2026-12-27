@@ -24,6 +24,23 @@ paths:
           required: false
           schema:
             $ref: "#/components/schemas/DateTime"
+        - name: date-times
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              type: string
+              format: date-time
+        - name: date-times-csv
+          in: query
+          required: false
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+              format: date-time
         - name: baddateresponse
           in: query
           schema:

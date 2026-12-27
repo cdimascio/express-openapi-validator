@@ -1,7 +1,10 @@
 import * as path from 'path';
 import { expect } from 'chai';
+import * as express from 'express';
 import * as request from 'supertest';
 import { createApp } from './common/app';
+import { middleware } from '../src';
+import { OpenAPIV3 } from '../src/framework/types';
 
 import { date, dateTime } from '../src/framework/base.serdes';
 
@@ -76,6 +79,9 @@ describe('serdes', () => {
               ...toSummary('req.query.date-time-from-inline', req.query['date-time-from-inline']),
               ...toSummary('req.query.date-time-from-schema', req.query['date-time-from-schema']),
             },
+            dates: ['date-times', 'date-times-csv'].map((name) =>
+              (req.query[name] as any)?.map((d) => d instanceof Date && d.toISOString()),
+            ),
           });
         });
         app.post([`${app.basePath}/users`], (req, res) => {
@@ -132,6 +138,23 @@ describe('serdes', () => {
         expect(r.body.summary['req.query.date-time-from-schema'].typeof).to.equal("object");
         expect(r.body.summary['req.query.date-time-from-inline'].value).to.equal("2019-11-20T01:11:54.930Z");
         expect(r.body.summary['req.query.date-time-from-inline'].typeof).to.equal("object");
+      }));
+
+  it('should deserialize the items of array query parameters', async () => {
+    const dates = ['2019-11-20T01:11:54.930Z', '2020-11-20T01:11:54.930Z'];
+    const [first, second] = dates.map(encodeURIComponent);
+    const r = await request(app)
+      .get(`${app.basePath}/users/5fdefd13a6640bb5fb5fa925?date-times=${first}&date-times=${second}&date-times-csv=${first},${second}`)
+      .expect(200);
+    expect(r.body.dates).to.deep.equal([dates, dates]);
+  });
+
+  it('should reject an array query parameter with a badly formatted item', async () =>
+    request(app)
+      .get(`${app.basePath}/users/5fdefd13a6640bb5fb5fa925?date-times=nope`)
+      .expect(400)
+      .then((r) => {
+        expect(r.body.message).to.equal('request/query/date-times/0 must match format "date-time"');
       }));
 
   it('should POST also works with deserialize on request then serialize en response', async () =>
@@ -581,4 +604,176 @@ describe('serdes with array type string-list', () => {
       }));
 });
 
+describe('serdes array parameter constraints', () => {
+  const item = { type: 'string', format: 'date-time' };
+  const dates = { type: 'array', items: item };
+  // The first two strings are the same instant.
+  const [utc, offset, later] = [
+    '2020-01-01T00:00:00Z',
+    '2020-01-01T01:00:00+01:00',
+    '2021-01-01T00:00:00Z',
+  ];
 
+  function client(
+    openapi: string,
+    schema: object,
+    referenced = false,
+    validateRequests = {},
+    unrelated = false,
+  ) {
+    const $ref = '#/components/schemas/Dates';
+    const apiSpec = {
+      openapi,
+      info: { title: 'Array parameters', version: '1' },
+      paths: {
+        '/items': {
+          get: {
+            parameters: [
+              { name: 'q', in: 'query', schema: referenced ? { $ref } : schema },
+              ...(unrelated
+                ? [{ name: 'other', in: 'query', schema: { ...dates, uniqueItems: true } }]
+                : []),
+            ],
+            responses: { 200: { description: 'OK' } },
+          },
+        },
+      },
+      components: { schemas: referenced ? { Dates: schema } : {} },
+    };
+    const app = express();
+    app.use(
+      middleware({
+        apiSpec: apiSpec as unknown as OpenAPIV3.DocumentV3,
+        serDes: [dateTime],
+        validateRequests,
+      }),
+    );
+    app.get('/items', (req, res) => {
+      const { q } = req.query as any;
+      res.json(
+        Array.isArray(q)
+          ? q.map((d) => (d instanceof Date ? d.toISOString() : d))
+          : q,
+      );
+    });
+    app.use(((err, _req, res, _next) => {
+      res.status(err.status || 500).send(err.message);
+    }) as express.ErrorRequestHandler);
+    return (q: string | string[]) => request(app).get('/items').query({ q });
+  }
+
+  for (const openapi of ['3.0.3', '3.1.0']) {
+    for (const referenced of [false, true]) {
+      const kind = `${referenced ? 'a referenced' : 'an inline'} array in ${openapi}`;
+
+      it(`evaluates uniqueItems on the original strings of ${kind}`, async () => {
+        const get = client(openapi, { ...dates, uniqueItems: true }, referenced);
+        const instant = '2020-01-01T00:00:00.000Z';
+        await get([utc, offset]).expect(200, [instant, instant]);
+        await get([utc, utc]).expect(400, /must NOT have duplicate items/);
+        await get([utc, 'nope']).expect(400, /q\/1 must match format/);
+      });
+
+      it(`checks every allOf member on the original strings of ${kind}`, async () => {
+        const items = { allOf: [item, { type: 'string', maxLength: 20 }] };
+        const get = client(openapi, { type: 'array', items }, referenced);
+        await get([utc, later]).expect(200, [
+          '2020-01-01T00:00:00.000Z',
+          '2021-01-01T00:00:00.000Z',
+        ]);
+        await get([utc, offset]).expect(400, /more than 20 characters/);
+      });
+    }
+  }
+
+  for (const referenced of [false, true]) {
+    it(`evaluates contains on the original strings of ${referenced ? 'a referenced' : 'an inline'} array`, async () => {
+      const contains = { type: 'string', pattern: '^2021' };
+      const get = client('3.1.0', { ...dates, contains }, referenced);
+      await get([utc, later]).expect(200, [
+        '2020-01-01T00:00:00.000Z',
+        '2021-01-01T00:00:00.000Z',
+      ]);
+      await get([utc, offset]).expect(400, /must contain at least 1 valid item/);
+    });
+  }
+
+  for (const openapi of ['3.0.3', '3.1.0']) {
+    for (const referenced of [false, true]) {
+      // An unrelated parameter must not decide how the others are validated.
+      for (const unrelated of [false, true]) {
+        const kind = `${referenced ? 'a referenced' : 'an inline'} schema in ${openapi}${unrelated ? ' next to a uniqueItems array' : ''}`;
+        const connect = (schema: object) =>
+          client(openapi, schema, referenced, {}, unrelated);
+        const plain = { type: 'string' };
+        const nineties = {
+          allOf: [item, { type: 'string', pattern: '^1999' }],
+        };
+        const old = '1999-01-01T00:00:00Z';
+
+        it(`checks every oneOf alternative on the original value of ${kind}`, async () => {
+          const oneOf = [item, plain];
+          await connect({ type: 'array', items: { oneOf } })([utc, later])
+            .expect(400, /q\/0 must match exactly one schema in oneOf/);
+          await connect({ oneOf: [dates, { type: 'array', items: plain }] })([utc, later])
+            .expect(400, /q must match exactly one schema in oneOf/);
+          await connect({ oneOf })(utc)
+            .expect(400, /q must match exactly one schema in oneOf/);
+          await connect({ type: 'array', items: { oneOf: [item, { type: 'string', maxLength: 3 }] } })([utc, 'abc'])
+            .expect(200, ['2020-01-01T00:00:00.000Z', 'abc']);
+        });
+
+        it(`discards the conversions of a failed anyOf alternative of ${kind}`, async () => {
+          const anyOf = [nineties, plain];
+          await connect({ type: 'array', items: { anyOf } })([utc, old])
+            .expect(200, [utc, '1999-01-01T00:00:00.000Z']);
+          // The first item converts before the second one fails.
+          await connect({
+            anyOf: anyOf.map((items) => ({ type: 'array', items })),
+          })([old, utc]).expect(200, [old, utc]);
+          await connect({ anyOf })(utc).expect(200, JSON.stringify(utc));
+        });
+      }
+    }
+  }
+
+  it('rejects an item matching both oneOf branches', async () => {
+    const get = client('3.0.3', {
+      type: 'array',
+      items: { oneOf: [item, { type: 'string' }] },
+    });
+    await get([utc]).expect(400, /must match exactly one schema in oneOf/);
+  });
+
+  it('discards conversions from a failed anyOf branch', async () => {
+    const get = client('3.0.3', {
+      type: 'array',
+      items: {
+        anyOf: [
+          { allOf: [item, { type: 'string', pattern: '^1999' }] },
+          { type: 'string' },
+        ],
+      },
+    });
+    await get([utc]).expect(200, [utc]);
+  });
+
+  it('does not restore a property dropped by removeAdditional', async () => {
+    const get = client(
+      '3.0.3',
+      {
+        allOf: [
+          { type: 'object', properties: { at: item, dates } },
+          {
+            type: 'object',
+            properties: { name: { type: 'string' } },
+            additionalProperties: false,
+          },
+        ],
+      },
+      false,
+      { removeAdditional: true },
+    );
+    await get(JSON.stringify({ at: utc, name: 'n' })).expect(200, { name: 'n' });
+  });
+});

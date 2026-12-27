@@ -170,6 +170,35 @@ export class SchemaIndex {
   }
 }
 
+// Ajv deserializes a value before it checks these keywords of the enclosing
+// array, or the next member or alternative. They must see the original strings.
+const checkedAfterDeserialization = [
+  'uniqueItems',
+  'contains',
+  'allOf',
+  'oneOf',
+  'anyOf',
+  'not',
+  'if',
+];
+
+// Inspect the schema while compiling an operation, never per request.
+export function needsOriginalValues(
+  doc: object,
+  is31: boolean,
+  schema: Schema,
+): boolean {
+  const index = new SchemaIndex(doc, is31);
+  index.add(schema, doc, false, true);
+  // Only Ajv can resolve the remaining references, so assume the worst.
+  if (index.unresolvedAlternative) return true;
+  const nodes = [...index.nodes];
+  return (
+    nodes.some((node) => node['x-eov-req-serdes']) &&
+    nodes.some((node) => checkedAfterDeserialization.some((key) => node[key]))
+  );
+}
+
 // For decoding only. Validation must use the original reference and its
 // siblings. Resolve once while compiling an operation, never per request.
 export function decodingSchema(doc: object, schema: Schema): Schema {
