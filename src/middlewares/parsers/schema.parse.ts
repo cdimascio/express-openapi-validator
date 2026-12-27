@@ -1,4 +1,4 @@
-import { decodingSchema } from './schema.traverser';
+import { decodingSchema, localTarget, Schema } from './schema.traverser';
 import { OpenAPIV3, ParametersSchema, BadRequest } from '../../framework/types';
 import { dereferenceParameter, normalizeParameter } from './util';
 import Ajv from 'ajv';
@@ -151,6 +151,22 @@ function parameterSchemas(
   };
 }
 
+// References can be circular, so visit each schema once.
+function hasPropertyDefault(
+  doc: object,
+  schema: Schema,
+  seen = new Set<Schema>(),
+): boolean {
+  if (!schema || seen.has(schema)) return false;
+  seen.add(schema);
+  const { $ref, allOf = [], properties = {} } = schema;
+  return (
+    Object.values(properties).some((p) => p['default'] !== undefined) ||
+    allOf.some((s) => hasPropertyDefault(doc, s, seen)) ||
+    (!!$ref && hasPropertyDefault(doc, localTarget(doc, $ref), seen))
+  );
+}
+
 export class ParametersSchemaParser {
   private _ajv: Ajv;
   private _apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
@@ -215,6 +231,15 @@ export class ParametersSchemaParser {
           schemas[reqField].allowEmptyValue = new Set<string>();
         }
         schemas[reqField].allowEmptyValue.add(name);
+      }
+      if (
+        reqField === 'query' &&
+        parameter.style === 'deepObject' &&
+        hasPropertyDefault(this._apiDocs, schema as Schema)
+      ) {
+        const { query } = resolvedParameterSchemas;
+        query['propertyDefaults'] ??= new Set<string>();
+        query['propertyDefaults'].add(name);
       }
       if (parameter.required) {
         if (!schemas[reqField].required) {

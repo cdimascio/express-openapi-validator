@@ -9,7 +9,6 @@ import {
 } from '../../framework/types';
 import * as url from 'url';
 import { dereferenceParameter, normalizeParameter } from './util';
-import { localTarget, Schema as CombinedSchema } from './schema.traverser';
 import * as mediaTypeParser from 'media-typer';
 import * as contentTypeParser from 'content-type';
 import { parse } from 'qs';
@@ -156,11 +155,12 @@ export class RequestParameterMutator {
         defaultValue = schema.default;
       } else if (schema.properties) {
         // Ajv fills in property defaults, but only on an existing object
-        if (this.hasPropertyDefault(schema)) {
+        if (this.parsedSchema.query['propertyDefaults']?.has(name)) {
           defaultValue = {};
         }
         Object.entries(schema.properties).forEach(([k, v]) => {
           if (v['default']) {
+            defaultValue ??= {};
             defaultValue[k] = v['default'];
           }
         });
@@ -198,16 +198,6 @@ export class RequestParameterMutator {
     }
     this.parseJsonAndMutateRequest(req, 'query', name);
     // TODO handle url encoded?
-  }
-
-  private hasPropertyDefault(schema: CombinedSchema): boolean {
-    if (!schema) return false;
-    const { $ref, allOf = [], properties = {} } = schema;
-    return (
-      Object.values(properties).some((p) => p['default'] !== undefined) ||
-      allOf.some((s) => this.hasPropertyDefault(s)) ||
-      (!!$ref && this.hasPropertyDefault(localTarget(this._apiDocs, $ref)))
-    );
   }
 
   private handleContent(

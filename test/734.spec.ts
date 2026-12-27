@@ -48,8 +48,27 @@ describe('#734 - omitted deepObject query params', () => {
           properties: { field: { type: 'string' } },
           allOf: [{ $ref: '#/components/schemas/Paging' }],
         }),
+        '/circular_self': operation({ $ref: '#/components/schemas/Self' }),
+        '/circular_pair': operation({ $ref: '#/components/schemas/Left' }),
+        '/two_params': {
+          get: {
+            parameters: [
+              { name: 'q', in: 'query', style: 'deepObject', schema: sort },
+              { name: 'p', in: 'query', style: 'deepObject', schema: paging },
+            ],
+            responses: { '200': { description: 'ok' } },
+          },
+        },
       },
-      components: { schemas: { Sort: sort, Paging: paging } },
+      components: {
+        schemas: {
+          Sort: sort,
+          Paging: paging,
+          Self: { ...sort, allOf: [{ $ref: '#/components/schemas/Self' }] },
+          Left: { ...sort, allOf: [{ $ref: '#/components/schemas/Right' }] },
+          Right: { allOf: [{ $ref: '#/components/schemas/Left' }] },
+        },
+      },
     } as unknown as OpenAPIV3.DocumentV3;
     app = await createApp({ apiSpec }, 3005, (app) =>
       app.use(app.basePath, (req, res) => {
@@ -63,7 +82,14 @@ describe('#734 - omitted deepObject query params', () => {
   const get = (path: string, status = 200) =>
     request(app).get(`${app.basePath}${path}`).expect(status);
 
-  for (const path of ['/inner_required', '/no_required', '/ref', '/one_of']) {
+  for (const path of [
+    '/inner_required',
+    '/no_required',
+    '/ref',
+    '/one_of',
+    '/circular_self',
+    '/circular_pair',
+  ]) {
     it(`should not add an omitted param to req.query for ${path}`, async () => {
       for (const url of [path, `${path}?q=`]) {
         const { body } = await get(url);
@@ -90,5 +116,10 @@ describe('#734 - omitted deepObject query params', () => {
   it('should apply property defaults declared in allOf', async () => {
     const { body } = await get('/all_of_defaults');
     expect(body.query).to.deep.equal({ q: { page: 0 } });
+  });
+
+  it('should apply defaults only to the param that declares them', async () => {
+    const { body } = await get('/two_params');
+    expect(body.query).to.deep.equal({ p: { page: 0 } });
   });
 });
