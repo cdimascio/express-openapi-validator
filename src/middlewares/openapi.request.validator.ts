@@ -5,6 +5,7 @@ import { Compilation, compileOnce } from './validator.cache';
 import {
   compileWrapper,
   createValidationAjv,
+  PendingConversions,
   pendingConversions,
 } from '../framework/ajv';
 import {
@@ -289,7 +290,7 @@ export class RequestValidator {
       );
 
       const validatorBody = discriminatorValidator ?? validator.validatorBody;
-      const conversions: Array<() => void> = deferConversions ? [] : undefined;
+      const conversions = deferConversions ? new PendingConversions() : undefined;
       if (conversions) data[pendingConversions] = conversions;
       const valid = validator.validatorGeneral(data);
       const constraintErrors =
@@ -299,7 +300,7 @@ export class RequestValidator {
       // Body deserializers must assign directly after the parameter pass.
       if (conversions) delete data[pendingConversions];
       if (valid && !constraintErrors && conversions) {
-        for (const apply of conversions) apply();
+        conversions.apply();
       }
       const validBody = validatorBody(
         discriminatorValidator ? data.body : data,

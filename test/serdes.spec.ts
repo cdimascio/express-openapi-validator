@@ -644,7 +644,19 @@ describe('serdes array parameter constraints', () => {
     app.use(
       middleware({
         apiSpec: apiSpec as unknown as OpenAPIV3.DocumentV3,
-        serDes: [dateTime],
+        serDes: [
+          dateTime,
+          { format: 'suffix', deserialize: (s) => s + '!' },
+          { format: 'trim', deserialize: (s) => s.trim() },
+          { format: 'upper', deserialize: (s) => s.toUpperCase() },
+          {
+            format: 'padded',
+            deserialize: (s) => {
+              if (s === s.trim()) throw new Error('expected padding');
+              return s;
+            },
+          },
+        ],
         validateRequests,
       }),
     );
@@ -735,6 +747,52 @@ describe('serdes array parameter constraints', () => {
         });
       }
     }
+  }
+
+  for (const openapi of ['3.0.3', '3.1.0']) {
+    const trim = { type: 'string', format: 'trim' };
+    const upper = { type: 'string', format: 'upper' };
+    const padded = { type: 'string', format: 'padded' };
+
+    it(`chains allOf deserializers while validating the original input in ${openapi}`, async () => {
+      const schema = { allOf: [trim, { ...upper, pattern: '^ ' }] };
+      await client(openapi, schema)(' foo ').expect(200, JSON.stringify('FOO'));
+      await client(openapi, schema)('foo').expect(400, /must match pattern/);
+      await client(openapi, { type: 'array', items: schema }, true)(
+        [' foo ', ' bar '],
+      ).expect(200, ['FOO', 'BAR']);
+    });
+
+    it(`restores the previous conversion after a failed branch in ${openapi}`, async () => {
+      const schema = {
+        allOf: [
+          trim,
+          { anyOf: [{ allOf: [upper, { pattern: '^x' }] }, { type: 'string' }] },
+          { type: 'string', format: 'suffix' },
+        ],
+      };
+      await client(openapi, schema)(' foo ').expect(200, JSON.stringify('foo!'));
+    });
+
+    it(`keeps oneOf deserializers independent in ${openapi}`, async () => {
+      await client(openapi, { oneOf: [trim, padded] })(' foo ')
+        .expect(400, /must match exactly one schema/);
+    });
+
+    it(`preserves an outer allOf conversion inside oneOf in ${openapi}`, async () => {
+      const schema = { allOf: [trim, { oneOf: [padded, upper] }] };
+      await client(openapi, schema)(' foo ').expect(200, JSON.stringify('FOO'));
+    });
+
+    it(`preserves non-string conversion results in ${openapi}`, async () => {
+      await client(openapi, { allOf: [item, upper] })(utc)
+        .expect(200, JSON.stringify(new Date(utc)));
+    });
+
+    it(`reports errors from chained deserializers in ${openapi}`, async () => {
+      await client(openapi, { allOf: [trim, padded] })(' foo ')
+        .expect(400, /expected padding/);
+    });
   }
 
   it('rejects an item matching both oneOf branches', async () => {
