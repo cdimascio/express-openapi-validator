@@ -188,15 +188,21 @@ export class RequestParameterMutator {
     if (!value) {
       req.query[name] = getDefaultSchemaValue();
     } else if (typeof value === 'object' && !Array.isArray(value)) {
+      const resolve = (part?: Schema): SchemaObject | undefined => {
+        if (!part || typeof part !== 'object') return undefined;
+        if ('$ref' in part) {
+          return this.ajv.getSchema(part.$ref)?.schema as SchemaObject;
+        }
+        return part;
+      };
+      const members = 'allOf' in schema ? schema.allOf ?? [] : [];
+      const schemas = [schema, ...members.map(resolve)];
+
       // Query parsers return a string for one value and an array for repeated keys.
       for (const key of Object.keys(value)) {
-        const property = schema.properties?.[key];
         if (
-          property &&
-          typeof property === 'object' &&
-          'type' in property &&
-          property.type === 'array' &&
-          typeof value[key] === 'string'
+          typeof value[key] === 'string' &&
+          schemas.some((s) => resolve(s?.properties?.[key])?.type === 'array')
         ) {
           value[key] = [value[key]];
         }
