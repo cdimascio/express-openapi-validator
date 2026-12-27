@@ -184,8 +184,23 @@ export class RequestParameterMutator {
       return defaultValue;
     };
 
-    if (!req.query?.[name]) {
+    const value = req.query?.[name];
+    if (!value) {
       req.query[name] = getDefaultSchemaValue();
+    } else if (typeof value === 'object' && !Array.isArray(value)) {
+      // Query parsers return a string for one value and an array for repeated keys.
+      for (const key of Object.keys(value)) {
+        const property = schema.properties?.[key];
+        if (
+          property &&
+          typeof property === 'object' &&
+          'type' in property &&
+          property.type === 'array' &&
+          typeof value[key] === 'string'
+        ) {
+          value[key] = [value[key]];
+        }
+      }
     }
     this.parseJsonAndMutateRequest(req, 'query', name);
     // TODO handle url encoded?
