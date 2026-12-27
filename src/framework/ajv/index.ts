@@ -19,6 +19,7 @@ interface Conversion {
   context: DataValidationCxt;
   value: unknown;
   previous?: Conversion;
+  items?: Conversion[];
   index: number;
 }
 
@@ -26,6 +27,11 @@ interface Conversion {
 // lets a failed alternative undo just its own writes, including overwrites.
 export class PendingConversions {
   private readonly latest = new Map<string, Conversion>();
+  // Array indices are local to their parent. Avoid hashing an instance path
+  // for every item, including repeated conversions of the same item.
+  private arrays?: Map<object, Conversion[]>;
+  private lastArray?: object;
+  private lastItems?: Conversion[];
   private readonly log: Conversion[] = [];
 
   // Hide successful oneOf siblings, preserving any outer allOf chain.
@@ -44,7 +50,24 @@ export class PendingConversions {
   }
 
   convert(ctx: DataValidationCxt, data: string, codec: SerDesSchema) {
-    const previous = this.latest.get(ctx.instancePath);
+    const { parentData, parentDataProperty } = ctx;
+    let items: Conversion[];
+    if (typeof parentDataProperty === 'number' && Array.isArray(parentData)) {
+      // Ajv usually visits consecutive items from the same array.
+      if (parentData !== this.lastArray) {
+        this.arrays ??= new Map();
+        this.lastArray = parentData;
+        this.lastItems = this.arrays.get(parentData);
+        if (!this.lastItems) {
+          this.lastItems = [];
+          this.arrays.set(parentData, this.lastItems);
+        }
+      }
+      items = this.lastItems;
+    }
+    const previous = items
+      ? items[parentDataProperty]
+      : this.latest.get(ctx.instancePath);
     let visible = previous;
     for (let i = this.branches.length - 1; visible && i >= 0; i--) {
       const { group, start } = this.branches[i];
@@ -58,25 +81,36 @@ export class PendingConversions {
       context: ctx,
       value: codec.deserialize(input),
       previous,
+      items,
       index: this.length,
     };
     this.log.push(entry);
-    this.latest.set(ctx.instancePath, entry);
+    if (items) items[parentDataProperty] = entry;
+    else this.latest.set(ctx.instancePath, entry);
   }
 
   rollback(length: number) {
     while (this.log.length > length) {
-      const { context, previous } = this.log.pop();
-      if (previous) this.latest.set(context.instancePath, previous);
+      const { context, previous, items } = this.log.pop();
+      if (items) items[context.parentDataProperty] = previous;
+      else if (previous) this.latest.set(context.instancePath, previous);
       else this.latest.delete(context.instancePath);
     }
   }
 
   apply() {
-    for (const { context, value } of this.latest.values()) {
-      const { parentData, parentDataProperty } = context;
+    // Visit conversions, not the full index range of sparse arrays.
+    for (let i = 0; i < this.log.length; i++) {
+      const entry = this.log[i];
+      if (entry.previous) continue;
+      const { context, items } = entry;
+      const latest = items
+        ? items[context.parentDataProperty]
+        : this.latest.get(context.instancePath);
+      const { parentData, parentDataProperty } = latest.context;
       // removeAdditional may have dropped the property since.
-      if (parentDataProperty in parentData) parentData[parentDataProperty] = value;
+      if (parentDataProperty in parentData)
+        parentData[parentDataProperty] = latest.value;
     }
   }
 }
