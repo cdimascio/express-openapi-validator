@@ -1,5 +1,51 @@
 import Ajv from 'ajv';
+import { isDeepStrictEqual } from 'util';
 import { OpenAPIV3 } from '../../framework/types';
+import { localTarget, Schema } from './schema.traverser';
+
+/**
+ * Returns the one default that a schema's `allOf` members and references
+ * agree on, or undefined. Ajv applies only a `default` written on the
+ * property schema itself, so a default inside `allOf` is otherwise lost
+ * (#1065). A schema with its own `default` wins over its members. When
+ * members disagree, or a `$ref` cannot be resolved, no default is inferred.
+ */
+export function allOfDefault(
+  doc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  schema: Schema,
+): unknown {
+  const ignoreRefSiblings = doc.openapi.startsWith('3.0.');
+  const defaults: unknown[] = [];
+  const seen = new Set<Schema>();
+  let unresolved = false;
+
+  const visit = (node: Schema, resource: object): void => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    // In OpenAPI 3.1 an `$id` starts a resource with its own local pointers.
+    if (!ignoreRefSiblings && node.$id) resource = node;
+
+    const followRef = () => {
+      const target = localTarget(resource, node.$ref);
+      if (target === undefined) unresolved = true;
+      else visit(target, resource);
+    };
+    // An OpenAPI 3.0 Reference Object ignores every keyword next to `$ref`.
+    if (node.$ref && ignoreRefSiblings) return followRef();
+    if (node.default !== undefined) {
+      defaults.push(node.default);
+      return;
+    }
+    if (node.$ref) followRef();
+    node.allOf?.forEach((member) => visit(member, resource));
+  };
+  visit(schema, doc);
+
+  const [first, ...rest] = defaults;
+  return !unresolved && rest.every((value) => isDeepStrictEqual(value, first))
+    ? first
+    : undefined;
+}
 
 export function dereferenceParameter(
   apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
