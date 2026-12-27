@@ -1,3 +1,21 @@
+## <small>5.9.2 (2026-12-27)</small>
+
+* fix: apply default style to header and cookie array parameters (#1314) ([a78584a](https://github.com/cdimascio/express-openapi-validator/commit/a78584a)), closes [#1314](https://github.com/cdimascio/express-openapi-validator/issues/1314) [#1313](https://github.com/cdimascio/express-openapi-validator/issues/1313)
+* fix: deserialize the items of inline array parameters (#873) (#1315) ([c6f2803](https://github.com/cdimascio/express-openapi-validator/commit/c6f2803)), closes [#873](https://github.com/cdimascio/express-openapi-validator/issues/873) [#1315](https://github.com/cdimascio/express-openapi-validator/issues/1315) [#873](https://github.com/cdimascio/express-openapi-validator/issues/873) [#873](https://github.com/cdimascio/express-openapi-validator/issues/873) [#873](https://github.com/cdimascio/express-openapi-validator/issues/873)
+* fix: encode bundled references into templated paths (#1316) ([67cc206](https://github.com/cdimascio/express-openapi-validator/commit/67cc206)), closes [#1316](https://github.com/cdimascio/express-openapi-validator/issues/1316)
+* fix: ignore OpenAPI 3.0 nullable without a local type (#1309) ([12334cc](https://github.com/cdimascio/express-openapi-validator/commit/12334cc)), closes [#1309](https://github.com/cdimascio/express-openapi-validator/issues/1309)
+* fix: preserve chained parameter deserializers after #1315 (#1319) ([0d2da86](https://github.com/cdimascio/express-openapi-validator/commit/0d2da86)), closes [#1315](https://github.com/cdimascio/express-openapi-validator/issues/1315) [#1319](https://github.com/cdimascio/express-openapi-validator/issues/1319)
+* fix: preserve literal bracketed query parameter names (#1285) ([f7252a6](https://github.com/cdimascio/express-openapi-validator/commit/f7252a6)), closes [#1285](https://github.com/cdimascio/express-openapi-validator/issues/1285)
+* fix: preserve more than 20 repeated deepObject query values (#1320) ([0471709](https://github.com/cdimascio/express-openapi-validator/commit/0471709)), closes [#1320](https://github.com/cdimascio/express-openapi-validator/issues/1320)
+* fix: support bracket-notation array query params with Express v5 default parser (#1310) ([7b1e1ae](https://github.com/cdimascio/express-openapi-validator/commit/7b1e1ae)), closes [#1310](https://github.com/cdimascio/express-openapi-validator/issues/1310)
+* fix(3.1): serialize array items when type is an array of types (#1177) (#1312) ([0f547ba](https://github.com/cdimascio/express-openapi-validator/commit/0f547ba)), closes [#1177](https://github.com/cdimascio/express-openapi-validator/issues/1177) [#1312](https://github.com/cdimascio/express-openapi-validator/issues/1312)
+* Explain how the operation handlers example resolves requests (#1317) ([6860f4e](https://github.com/cdimascio/express-openapi-validator/commit/6860f4e)), closes [#1317](https://github.com/cdimascio/express-openapi-validator/issues/1317)
+* v5.9.1 ([fa76391](https://github.com/cdimascio/express-openapi-validator/commit/fa76391))
+* perf: precompute allowed query parameter names per request validator (#1308) ([3accc95](https://github.com/cdimascio/express-openapi-validator/commit/3accc95)), closes [#1308](https://github.com/cdimascio/express-openapi-validator/issues/1308)
+* perf: reuse declared response media type lookups per status (#1307) ([0e88770](https://github.com/cdimascio/express-openapi-validator/commit/0e88770)), closes [#1307](https://github.com/cdimascio/express-openapi-validator/issues/1307)
+
+
+
 ## <small>5.9.1 (2026-12-26)</small>
 
 * fix: apply default style to header and cookie array parameters (#1314) ([a78584a](https://github.com/cdimascio/express-openapi-validator/commit/a78584a)), closes [#1314](https://github.com/cdimascio/express-openapi-validator/issues/1314) [#1313](https://github.com/cdimascio/express-openapi-validator/issues/1313)
