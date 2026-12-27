@@ -478,10 +478,17 @@ export class RequestParameterMutator {
         return;
       }
 
-      // Use qs.parse to handle it as a nested object or array.
-      // Express v5's default query parser leaves keys such as "tags[]"
-      // unchanged and may supply either a string or an array of values.
       const normalizedKey = key.split('[')[0];
+      // Express already decoded simple name[] values. Keep those values
+      // instead of rebuilding a query string and parsing it again with qs.
+      if (key === `${normalizedKey}[]`) {
+        const value = query[key];
+        query[normalizedKey] = Array.isArray(value) ? value : [value];
+        delete query[key];
+        return;
+      }
+
+      // Use qs.parse to handle nested bracket notation.
       const parsed = parse(toBracketQueryString(key, query[key]));
 
       // Use the parsed value for the normalized key

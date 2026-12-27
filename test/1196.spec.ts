@@ -126,6 +126,17 @@ describe('#1196 Express query parser bracket-notation arrays', () => {
     expect(res.body).to.not.have.property('tags[]');
   });
 
+  it('should preserve 21 repeated tags[] values in order', async () => {
+    const values = Array.from({ length: 21 }, (_, i) => `v${i}`);
+    const query = values.map((value) => `tags[]=${value}`).join('&');
+    const res = await request(app)
+      .get(`${app.basePath}/items?${query}`)
+      .expect(200);
+
+    expect(res.body.tags).to.deep.equal(values);
+    expect(res.body).to.not.have.property('tags[]');
+  });
+
   it('should accept a single tags[] value', async () => {
     const res = await request(app)
       .get(`${app.basePath}/items?tags[]=foo`)
