@@ -478,9 +478,18 @@ export class RequestParameterMutator {
         return;
       }
 
-      // Use qs.parse to handle it as a nested object
       const normalizedKey = key.split('[')[0];
-      const parsed = parse(`${key}=${query[key]}`);
+      // Express already decoded simple name[] values. Keep those values
+      // instead of rebuilding a query string and parsing it again with qs.
+      if (key === `${normalizedKey}[]`) {
+        const value = query[key];
+        query[normalizedKey] = Array.isArray(value) ? value : [value];
+        delete query[key];
+        return;
+      }
+
+      // Use qs.parse to handle nested bracket notation.
+      const parsed = parse(toBracketQueryString(key, query[key]));
 
       // Use the parsed value for the normalized key
       if (parsed[normalizedKey] !== undefined) {
@@ -506,4 +515,22 @@ export class RequestParameterMutator {
 
     return query;
   }
+}
+
+/**
+ * Rebuild a query-string fragment for a bracketed key without joining array
+ * values or treating reserved characters in values as query delimiters.
+ */
+function toBracketQueryString(key: string, value: unknown): string {
+  const values = Array.isArray(value) ? value : [value];
+  return values
+    .map((entry) => `${key}=${encodeBracketQueryValue(entry)}`)
+    .join('&');
+}
+
+function encodeBracketQueryValue(value: unknown): string {
+  if (value === undefined || value === null) {
+    return '';
+  }
+  return encodeURIComponent(String(value));
 }
