@@ -154,10 +154,13 @@ export class RequestParameterMutator {
       if (schema.default !== undefined) {
         defaultValue = schema.default;
       } else if (schema.properties) {
+        // Ajv fills in property defaults, but only on an existing object
+        if (this.parsedSchema.query['propertyDefaults']?.has(name)) {
+          defaultValue = {};
+        }
         Object.entries(schema.properties).forEach(([k, v]) => {
-          // Handle recursive objects
-          defaultValue ??= {};
           if (v['default']) {
+            defaultValue ??= {};
             defaultValue[k] = v['default'];
           }
         });
@@ -185,7 +188,13 @@ export class RequestParameterMutator {
     };
 
     if (!req.query?.[name]) {
-      req.query[name] = getDefaultSchemaValue();
+      const defaultValue = getDefaultSchemaValue();
+      if (defaultValue !== undefined) {
+        req.query[name] = defaultValue;
+      } else {
+        // an empty value, e.g. `name=`, is treated as omitted
+        delete req.query[name];
+      }
     }
     this.parseJsonAndMutateRequest(req, 'query', name);
     // TODO handle url encoded?
