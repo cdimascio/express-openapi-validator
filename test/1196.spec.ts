@@ -303,5 +303,20 @@ describe('#1196 Express query parser bracket-notation arrays', () => {
 
       expect(res.body.filter).to.deep.equal({ a: ['one', 'two'] });
     });
+
+    for (const key of ['filter[a]', 'filter[a][]']) {
+      (isExpress5 ? it : it.skip)(
+        `should preserve 21 repeated ${key} values in order with the simple parser`,
+        async () => {
+          const values = Array.from({ length: 21 }, (_, i) => `v${i}`);
+          const query = values.map((value) => `${key}=${value}`).join('&');
+          const res = await request(app)
+            .get(`${app.basePath}/filter-array?${query}`)
+            .expect(200);
+
+          expect(res.body.filter).to.deep.equal({ a: values });
+        },
+      );
+    }
   });
 });

@@ -488,8 +488,15 @@ export class RequestParameterMutator {
         return;
       }
 
-      // Use qs.parse to handle nested bracket notation.
-      const parsed = parse(toBracketQueryString(key, query[key]));
+      // qs turns more than 20 repeated values into an object. Allow the
+      // values Express already collected without raising numeric index limits.
+      const value = query[key];
+      const parsed = parse(
+        toBracketQueryString(key, value),
+        Array.isArray(value) && value.length > 20 && !/\[\d+\]/.test(key)
+          ? { arrayLimit: value.length }
+          : undefined,
+      );
 
       // Use the parsed value for the normalized key
       if (parsed[normalizedKey] !== undefined) {
