@@ -228,25 +228,36 @@ export function requiresContainer(
   schema: Schema,
   resolve: (ref: string) => Schema | undefined,
   is31: boolean,
-  results = new Map<Schema, boolean>(),
 ): boolean {
-  if (!schema) return false;
-  if (results.has(schema)) return results.get(schema);
-  // Shared schemas are visited once. A cycle adds no constraint of its own.
-  results.set(schema, false);
-  const required = (child: Schema) =>
-    requiresContainer(child, resolve, is31, results);
-  const target = !!schema.$ref && required(resolve(schema.$ref));
-  // A 3.0 Reference Object ignores its siblings.
-  const result =
-    schema.$ref && !is31
-      ? target
-      : target ||
-        (!!schema.type &&
-          [].concat(schema.type).every((t) => containerTypes.includes(t))) ||
-        !!schema.allOf?.some(required) ||
-        !!schema.oneOf?.every(required) ||
-        !!schema.anyOf?.every(required);
-  results.set(schema, result);
-  return result;
+  // Shared schemas are visited once. undefined marks a schema in progress.
+  const results = new Map<Schema, boolean | undefined>();
+  let cyclic = false;
+  const required = (node: Schema): boolean => {
+    if (!node) return false;
+    if (results.has(node)) {
+      cyclic ||= results.get(node) === undefined;
+      return !!results.get(node);
+    }
+    results.set(node, undefined);
+    const target = !!node.$ref && required(resolve(node.$ref));
+    // A 3.0 Reference Object ignores its siblings.
+    let result = target;
+    if (!node.$ref || is31) {
+      // Visit every member, without short-circuiting, to find each cycle.
+      const allOf = (node.allOf ?? []).map(required);
+      const oneOf = node.oneOf?.map(required);
+      const anyOf = node.anyOf?.map(required);
+      result ||=
+        (!!node.type &&
+          [].concat(node.type).every((t) => containerTypes.includes(t))) ||
+        allOf.some(Boolean) ||
+        !!oneOf?.every(Boolean) ||
+        !!anyOf?.every(Boolean);
+    }
+    results.set(node, result);
+    return result;
+  };
+  // A cycle through references and compositions never consumes input, so no
+  // value can pass it. Leave such a parameter as it was sent.
+  return required(schema) && !cyclic;
 }

@@ -64,6 +64,8 @@ describe('parameters with JSON content', () => {
         // Each schema leads back to the other without consuming any input.
         CycleA: { anyOf: [ref('CycleB'), ref('Filter')] },
         CycleB: { anyOf: [ref('CycleA'), ref('Filter')] },
+        // No value can pass this schema. Only the type check stops a string.
+        SelfAllOf: { allOf: [{ type: 'object' }, ref('SelfAllOf')] },
       },
     },
   };
@@ -71,6 +73,7 @@ describe('parameters with JSON content', () => {
     ...containerSchemas,
     ...unparsedSchemas,
     strings: { type: 'array', items: { type: 'string' } },
+    selfAllOf: ref('SelfAllOf'),
   };
   Object.entries(schemas).forEach(([kind, schema]) => {
     Object.assign(apiSpec.paths, {
@@ -180,6 +183,12 @@ describe('parameters with JSON content', () => {
     it(`should allow omitting an optional ${location} parameter with a cyclic reference`, async () => {
       const res = await request(app).get(`/v1/cycle/${location}`).expect(200);
       expect(res.body).to.equal(null);
+    });
+  });
+
+  ['header', 'cookie', 'path'].forEach((location) => {
+    it(`should not parse a ${location} parameter whose schema refers to itself`, async () => {
+      await send(location, '{"id":1}', '/v1/selfAllOf').expect(400);
     });
   });
 
