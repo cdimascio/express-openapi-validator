@@ -22,7 +22,11 @@ import {
 } from '../framework/types';
 import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
-import { decodingSchema, needsOriginalValues } from './parsers/schema.traverser';
+import {
+  Schema,
+  decodingSchema,
+  needsOriginalValues,
+} from './parsers/schema.traverser';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
   ContentType,
@@ -130,6 +134,7 @@ export class RequestValidator {
       (reqSchema.requestBody as OpenAPIV3.RequestBodyObject)?.required === true;
     const binary = metadata?.format === 'binary';
     const structured = !binary && Object.keys(body).length > 0;
+    const referencedTypes = this.referencedTypes(metadata);
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
     const { parameters, resolvedParameterSchemas, constraints } =
       schemaParser.parse(path, reqSchema.parameters);
@@ -234,7 +239,7 @@ export class RequestValidator {
       if (contentType.mediaType === 'multipart/form-data') {
         // make req.body {}
         req.body ??= {};
-        this.multipartNested(req, metadata);
+        this.multipartNested(req, metadata, referencedTypes);
       }
 
       // HACK for express 5, Restore the original descriptor
@@ -329,7 +334,18 @@ export class RequestValidator {
     };
   }
 
-  private multipartNested(req, metadata) {
+  // Find the object and array fields behind a reference. Resolve them once
+  // while compiling an operation, never per request.
+  private referencedTypes(metadata: Schema): Map<string, string> {
+    const types = new Map<string, string>();
+    for (const [key, schema] of Object.entries(metadata?.properties ?? {})) {
+      const type = schema?.$ref && decodingSchema(this.apiDoc, schema).type;
+      if (type === 'array' || type === 'object') types.set(key, type);
+    }
+    return types;
+  }
+
+  private multipartNested(req, metadata, referencedTypes: Map<string, string>) {
     if (!req.body) {
       return;
     }
@@ -341,6 +357,19 @@ export class RequestValidator {
       if (['array', 'object'].includes(type)) {
         try {
           req.body[key] = JSON.parse(value);
+        } catch (e) {
+          // NOOP
+        }
+      } else if (referencedTypes.has(key) && typeof value === 'string') {
+        try {
+          const parsed = JSON.parse(value);
+          // coerceTypes: 'array' accepts any text for a referenced array, so
+          // only replace text that holds an array itself.
+          const matches =
+            referencedTypes.get(key) === 'array'
+              ? Array.isArray(parsed)
+              : typeof parsed === 'object';
+          if (matches) req.body[key] = parsed;
         } catch (e) {
           // NOOP
         }
