@@ -219,3 +219,34 @@ export function decodingSchema(doc: object, schema: Schema): Schema {
   }
   return result;
 }
+
+const containerTypes = ['object', 'array', 'null'];
+
+// Whether only an object or array (or null) can match, so that a raw string
+// never does. Resolve once while compiling an operation, never per request.
+export function requiresContainer(
+  schema: Schema,
+  resolve: (ref: string) => Schema | undefined,
+  is31: boolean,
+  results = new Map<Schema, boolean>(),
+): boolean {
+  if (!schema) return false;
+  if (results.has(schema)) return results.get(schema);
+  // Shared schemas are visited once. A cycle adds no constraint of its own.
+  results.set(schema, false);
+  const required = (child: Schema) =>
+    requiresContainer(child, resolve, is31, results);
+  const target = !!schema.$ref && required(resolve(schema.$ref));
+  // A 3.0 Reference Object ignores its siblings.
+  const result =
+    schema.$ref && !is31
+      ? target
+      : target ||
+        (!!schema.type &&
+          [].concat(schema.type).every((t) => containerTypes.includes(t))) ||
+        !!schema.allOf?.some(required) ||
+        !!schema.oneOf?.every(required) ||
+        !!schema.anyOf?.every(required);
+  results.set(schema, result);
+  return result;
+}

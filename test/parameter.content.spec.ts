@@ -12,10 +12,18 @@ describe('parameters with JSON content', () => {
     required: ['id'],
     properties: { id: { type: 'integer' } },
   };
+  const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  const containerSchemas = {
+    array: { type: 'array', items: { type: 'integer' } },
+    refContainer: ref('Ids'),
+    allOfContainer: { allOf: [ref('Ids'), { description: 'ids' }] },
+    oneOfContainer: { oneOf: [ref('Filter'), ref('Ids')] },
+    anyOfContainer: { anyOf: [ref('Filter'), ref('Ids')] },
+  };
   const unparsedSchemas = {
     string: { type: 'string' },
-    ref: { $ref: '#/components/schemas/Text' },
-    allOf: { allOf: [{ $ref: '#/components/schemas/Text' }] },
+    ref: ref('Text'),
+    allOf: { allOf: [ref('Text')] },
     untyped: {},
   };
 
@@ -48,9 +56,23 @@ describe('parameters with JSON content', () => {
       '/cookie': operation([parameter('filter', 'cookie')]),
       '/path/{filter}': operation([parameter('filter', 'path')]),
     },
-    components: { schemas: { Text: { type: 'string' } } },
+    components: {
+      schemas: {
+        Text: { type: 'string' },
+        Filter: objectSchema,
+        Ids: { type: 'array', items: { type: 'integer' } },
+        // Each schema leads back to the other without consuming any input.
+        CycleA: { anyOf: [ref('CycleB'), ref('Filter')] },
+        CycleB: { anyOf: [ref('CycleA'), ref('Filter')] },
+      },
+    },
   };
-  Object.entries(unparsedSchemas).forEach(([kind, schema]) => {
+  const schemas = {
+    ...containerSchemas,
+    ...unparsedSchemas,
+    strings: { type: 'array', items: { type: 'string' } },
+  };
+  Object.entries(schemas).forEach(([kind, schema]) => {
     Object.assign(apiSpec.paths, {
       [`/${kind}/query`]: operation([parameter('filter', 'query', schema)]),
       [`/${kind}/header`]: operation([parameter('X-Filter', 'header', schema)]),
@@ -61,21 +83,27 @@ describe('parameters with JSON content', () => {
     });
   });
 
+  ['header', 'cookie'].forEach((location) => {
+    apiSpec.paths[`/cycle/${location}`] = operation([
+      { ...parameter('filter', location, ref('CycleA')), required: false },
+    ]);
+  });
+
   before(async () => {
     app = await createApp(
       { apiSpec },
       3005,
       (app) => {
-        ['', ...Object.keys(unparsedSchemas).map((k) => `/${k}`)].forEach(
+        ['', '/cycle', ...Object.keys(schemas).map((k) => `/${k}`)].forEach(
           (k) => {
             app.get(`/v1${k}/query`, (req, res) => {
               res.json(req.query.filter);
             });
             app.get(`/v1${k}/header`, (req, res) => {
-              res.json(req.headers['x-filter']);
+              res.json(req.headers['x-filter'] ?? null);
             });
             app.get(`/v1${k}/cookie`, (req, res) => {
-              res.json(req.cookies.filter);
+              res.json(req.cookies.filter ?? null);
             });
             app.get(`/v1${k}/path/:filter`, (req, res) => {
               res.json(req.params.filter);
@@ -116,6 +144,42 @@ describe('parameters with JSON content', () => {
     it(`should validate a JSON ${location} parameter`, async () => {
       const res = await send(location, '{"id":"x"}').expect(400);
       expect(res.body.errors[0].message).to.equal('must be integer');
+    });
+  });
+
+  Object.keys(containerSchemas).forEach((kind) => {
+    ['query', 'header', 'cookie', 'path'].forEach((location) => {
+      it(`should parse a JSON array in a ${location} parameter (${kind} schema)`, async () => {
+        const base = `/v1/${kind}`;
+        const res = await send(location, '[1,2]', base).expect(200);
+        expect(res.body).to.deep.equal([1, 2]);
+        await send(location, '["x"]', base).expect(400);
+      });
+    });
+  });
+
+  // cookie-parser decodes a cookie with the j: prefix before validation.
+  ['array', 'refContainer', 'anyOfContainer'].forEach((kind) => {
+    it(`should accept a cookie that is already an array (${kind} schema)`, async () => {
+      const res = await send('cookie', 'j:[1]', `/v1/${kind}`).expect(200);
+      expect(res.body).to.deep.equal([1]);
+    });
+  });
+
+  it('should not parse the contents of a cookie that is already an array', async () => {
+    const res = await send('cookie', 'j:["[]"]', '/v1/strings').expect(200);
+    expect(res.body).to.deep.equal(['[]']);
+  });
+
+  it('should accept a cookie that is already an object', async () => {
+    const res = await send('cookie', 'j:{"id":1}').expect(200);
+    expect(res.body).to.deep.equal({ id: 1 });
+  });
+
+  ['header', 'cookie'].forEach((location) => {
+    it(`should allow omitting an optional ${location} parameter with a cyclic reference`, async () => {
+      const res = await request(app).get(`/v1/cycle/${location}`).expect(200);
+      expect(res.body).to.equal(null);
     });
   });
 

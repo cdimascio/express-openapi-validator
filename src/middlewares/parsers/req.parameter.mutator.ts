@@ -8,11 +8,7 @@ import {
   ValidationSchema,
 } from '../../framework/types';
 import * as url from 'url';
-import {
-  dereferenceParameter,
-  dereferenceSchema,
-  normalizeParameter,
-} from './util';
+import { dereferenceParameter, normalizeParameter } from './util';
 import * as mediaTypeParser from 'media-typer';
 import * as contentTypeParser from 'content-type';
 import { parse } from 'qs';
@@ -104,7 +100,7 @@ export class RequestParameterMutator {
       }
 
       if (parameter.content) {
-        this.handleContent(req, name, schema, parameter);
+        this.handleContent(req, name, parameter);
       } else if (parameter.in === 'query' && this.isObjectOrXOf(schema)) {
         // handle bracket notation and mutates query param
 
@@ -198,7 +194,6 @@ export class RequestParameterMutator {
   private handleContent(
     req: Request,
     name: string,
-    schema: Schema,
     parameter: ParameterObject,
   ): void {
     /**
@@ -213,14 +208,15 @@ export class RequestParameterMutator {
 
     const { subtype, suffix } = parsedMediaType;
     const isMediaTypeJson = [subtype, suffix].includes('json');
-    // Outside the query, only parse when the schema needs an object or array.
-    // Handlers already receive other values (e.g. strings) as they were sent.
-    if (
-      isMediaTypeJson &&
-      (parameter.in === 'query' || this.requiresObjectOrArray(schema))
-    ) {
-      this.parseJsonAndMutateRequest(req, parameter.in, name);
+    if (!isMediaTypeJson) return;
+    if (parameter.in !== 'query') {
+      // Handlers already receive other values (e.g. strings) as they were sent.
+      const field = REQUEST_FIELDS[parameter.in];
+      if (!this.parsedSchema[field]?.jsonContainers?.has(name)) return;
+      // Middleware such as cookie-parser may have decoded the value already.
+      if (typeof req[field]?.[name] !== 'string') return;
     }
+    this.parseJsonAndMutateRequest(req, parameter.in, name);
   }
 
   private handleFormExplode(
@@ -397,27 +393,6 @@ export class RequestParameterMutator {
       );
     };
     return schemaHasObject(schema);
-  }
-
-  private requiresObjectOrArray(schema): boolean {
-    if (!schema) return false;
-    if (schema.$ref) {
-      return this.requiresObjectOrArray(
-        dereferenceSchema(this.ajv, schema.$ref),
-      );
-    }
-    const { type, allOf, oneOf, anyOf } = schema;
-    if (type) {
-      return []
-        .concat(type)
-        .every((t) => ['object', 'array', 'null'].includes(t));
-    }
-    const required = (s) => this.requiresObjectOrArray(s);
-    return !!(
-      allOf?.some(required) ||
-      oneOf?.every(required) ||
-      anyOf?.every(required)
-    );
   }
 
   private validateArrayDelimiter(

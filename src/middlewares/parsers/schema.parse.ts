@@ -1,6 +1,14 @@
-import { decodingSchema } from './schema.traverser';
+import {
+  decodingSchema,
+  localTarget,
+  requiresContainer,
+} from './schema.traverser';
 import { OpenAPIV3, ParametersSchema, BadRequest } from '../../framework/types';
-import { dereferenceParameter, normalizeParameter } from './util';
+import {
+  dereferenceParameter,
+  dereferenceSchema,
+  normalizeParameter,
+} from './util';
 import Ajv from 'ajv';
 
 const PARAM_TYPE = {
@@ -209,6 +217,21 @@ export class ParametersSchemaParser {
       if (parsed.constraints) {
         constraints[reqField] ??= { properties: {} };
         constraints[reqField].properties[name] = parsed.constraints;
+      }
+      // Classify once here so that requests never traverse the schema.
+      if (
+        parameter.content &&
+        reqField !== 'query' &&
+        requiresContainer(
+          schema,
+          (ref) =>
+            localTarget(this._apiDocs, ref) ??
+            (dereferenceSchema(this._ajv, ref) as OpenAPIV3.SchemaObject),
+          this._apiDocs.openapi.startsWith('3.1.'),
+        )
+      ) {
+        resolvedParameterSchemas[reqField].jsonContainers ??= new Set<string>();
+        resolvedParameterSchemas[reqField].jsonContainers.add(name);
       }
       if (reqField === 'query' && parameter.allowEmptyValue) {
         if (!schemas[reqField].allowEmptyValue) {
