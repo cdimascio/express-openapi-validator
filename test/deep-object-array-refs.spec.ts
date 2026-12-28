@@ -63,4 +63,39 @@ describe('deepObject array properties (#657)', () => {
       });
     }
   }
+
+  for (const type of ['integer', 'string'] as const) {
+    it(`keeps an empty nullable array of ${type} items null`, async () => {
+      const app = express();
+      app.set('query parser', 'extended');
+      const tags = { type: 'array', nullable: true, items: { type } } as const;
+      const schema = { type: 'object', properties: { tags } } as const;
+      app.use(
+        middleware({
+          apiSpec: {
+            openapi: '3.0.3',
+            info,
+            paths: {
+              '/': {
+                get: {
+                  parameters: [
+                    { name: 'filter', in: 'query', style: 'deepObject', schema },
+                  ],
+                  responses: { 200: { description: 'OK' } },
+                },
+              },
+            },
+          },
+        }),
+      );
+      app.get('/', (req, res) => {
+        res.json(req.query);
+      });
+
+      const empty = await request(app).get('/?filter[tags]=').expect(200);
+      expect(empty.body.filter.tags).to.equal(null);
+      const single = await request(app).get('/?filter[tags]=7').expect(200);
+      expect(single.body.filter.tags).to.deep.equal(type === 'integer' ? [7] : ['7']);
+    });
+  }
 });

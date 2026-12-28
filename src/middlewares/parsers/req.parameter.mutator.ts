@@ -50,11 +50,48 @@ export class RequestParameterMutator {
     apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     path: string,
     parsedSchema: ValidationSchema,
+    private readonly arrayProperties?: ReadonlyMap<string, ReadonlyMap<string, boolean>>,
   ) {
     this.ajv = ajv;
     this._apiDocs = apiDocs;
     this.path = path;
     this.parsedSchema = parsedSchema;
+  }
+
+  // Build once per cached middleware. Each property maps to its nullable flag.
+  static deepObjectArrays(
+    ajv: Ajv,
+    apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+    parameters: (ParameterObject | ReferenceObject)[] = [],
+    query: object,
+  ) {
+    const resolve = (part?: Schema): SchemaObject | undefined => {
+      if (!part || typeof part !== 'object') return undefined;
+      return '$ref' in part
+        ? (ajv.getSchema(part.$ref)?.schema as SchemaObject)
+        : part;
+    };
+    const arrays = new Map<string, Map<string, boolean>>();
+    for (const entry of parameters) {
+      const param = dereferenceParameter(apiDoc, entry);
+      if (param.in !== 'query' || param.style !== 'deepObject') continue;
+
+      const schema = (query as SchemaObject).properties?.[param.name];
+      const root = resolve(schema);
+      if (!root) continue;
+      const members = 'allOf' in root ? root.allOf ?? [] : [];
+      const fields = new Map<string, boolean>();
+      for (const part of [root, ...members.map(resolve)]) {
+        for (const [key, property] of Object.entries(part?.properties ?? {})) {
+          const field = resolve(property);
+          if (field?.type === 'array') {
+            fields.set(key, field.nullable === true);
+          }
+        }
+      }
+      if (fields.size) arrays.set(param.name, fields);
+    }
+    return arrays.size ? arrays : undefined;
   }
 
   /**
@@ -187,24 +224,15 @@ export class RequestParameterMutator {
     const value = req.query?.[name];
     if (!value) {
       req.query[name] = getDefaultSchemaValue();
-    } else if (typeof value === 'object' && !Array.isArray(value)) {
-      const resolve = (part?: Schema): SchemaObject | undefined => {
-        if (!part || typeof part !== 'object') return undefined;
-        if ('$ref' in part) {
-          return this.ajv.getSchema(part.$ref)?.schema as SchemaObject;
-        }
-        return part;
-      };
-      const members = 'allOf' in schema ? schema.allOf ?? [] : [];
-      const schemas = [schema, ...members.map(resolve)];
-
-      // Query parsers return a string for one value and an array for repeated keys.
-      for (const key of Object.keys(value)) {
-        if (
-          typeof value[key] === 'string' &&
-          schemas.some((s) => resolve(s?.properties?.[key])?.type === 'array')
-        ) {
-          value[key] = [value[key]];
+    } else if (this.arrayProperties && typeof value === 'object' && !Array.isArray(value)) {
+      const fields = this.arrayProperties.get(name);
+      if (fields) {
+        for (const [key, nullable] of fields) {
+          const item = value[key];
+          // Leave empty nullable values for Ajv to coerce to null.
+          if (typeof item === 'string' && !(nullable && item === '')) {
+            value[key] = [item];
+          }
         }
       }
     }

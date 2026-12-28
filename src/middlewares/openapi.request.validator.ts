@@ -167,6 +167,12 @@ export class RequestValidator {
       this.warnUnknownQueryParametersKeyword(reqSchema)
     );
 
+    const arrayProperties = RequestParameterMutator.deepObjectArrays(
+      this.ajv,
+      apiDoc,
+      reqSchema.parameters,
+      resolvedParameterSchemas.query,
+    );
     const knownQueryParams = allowUnknownQueryParameters
       ? undefined
       : this.knownQueryParams(
@@ -211,6 +217,7 @@ export class RequestValidator {
         apiDoc,
         path,
         schemaProperties,
+        arrayProperties,
       );
 
       mutator.modifyRequest(req);
