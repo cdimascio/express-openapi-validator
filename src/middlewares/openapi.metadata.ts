@@ -98,8 +98,18 @@ export function applyOpenApiMetadata(
         const [expressRoute, methods] = routes[i];
         const { openApiRoute } = openApiContext.routePair(expressRoute);
         const pathKey = openApiRoute.substring((<any>methods).basePath.length);
-        const method = req.method.toLowerCase();
-        const schema = openApiContext.apiDoc.paths[pathKey][method];
+        const pathItem = openApiContext.apiDoc.paths[pathKey];
+        let method = req.method.toLowerCase();
+        // Express answers HEAD with the GET handler, so validate it as a GET.
+        // With ignoreUndocumented, an undocumented HEAD is still skipped.
+        if (
+          method === 'head' &&
+          !pathItem.head &&
+          !openApiContext.ignoreUndocumented
+        ) {
+          method = 'get';
+        }
+        const schema = pathItem[method];
         const _schema = responseApiDoc?.paths[pathKey][method];
         const paramKeys = keys.map((k) => k.name);
         try {
