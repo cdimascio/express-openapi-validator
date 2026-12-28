@@ -30,12 +30,13 @@ export class AjvOptions {
   }
 
   get request(): RequestValidatorOptions {
-    const { allErrors, allowUnknownQueryParameters, coerceTypes, removeAdditional, discriminator } = <
+    const { allErrors, allowReservedInQueryParameters, allowUnknownQueryParameters, coerceTypes, removeAdditional, discriminator } = <
       ValidateRequestOpts
     >this.options.validateRequests;
     return {
       ...this.baseOptions(),
       allErrors,
+      allowReservedInQueryParameters,
       allowUnknownQueryParameters,
       coerceTypes,
       removeAdditional,

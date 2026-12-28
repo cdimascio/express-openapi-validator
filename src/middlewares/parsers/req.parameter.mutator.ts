@@ -44,17 +44,20 @@ export class RequestParameterMutator {
   private path: string;
   private ajv: Ajv;
   private parsedSchema: ValidationSchema;
+  private allowReservedInQueryParameters: boolean;
 
   constructor(
     ajv: Ajv,
     apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     path: string,
     parsedSchema: ValidationSchema,
+    allowReservedInQueryParameters: boolean = false,
   ) {
     this.ajv = ajv;
     this._apiDocs = apiDocs;
     this.path = path;
     this.parsedSchema = parsedSchema;
+    this.allowReservedInQueryParameters = allowReservedInQueryParameters;
   }
 
   /**
@@ -81,10 +84,12 @@ export class RequestParameterMutator {
       const { style, explode } = parameter;
       const i = req.originalUrl.indexOf('?');
       const queryString = req.originalUrl.substr(i + 1);
+      const allowReserved =
+        parameter.allowReserved ?? this.allowReservedInQueryParameters;
 
       if (
         parameter.in === 'query' &&
-        !parameter.allowReserved &&
+        !allowReserved &&
         !!parameter.explode
       ) {
         //} && !!parameter.explode) {
@@ -92,7 +97,7 @@ export class RequestParameterMutator {
       }
       if (
         parameter.in === 'query' &&
-        !parameter.allowReserved &&
+        !allowReserved &&
         !parameter.explode
       ) {
         //} && !!parameter.explode) {

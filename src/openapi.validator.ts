@@ -82,6 +82,7 @@ export class OpenApiValidator {
 
     if (options.validateRequests === true) {
       options.validateRequests = {
+        allowReservedInQueryParameters: false,
         allowUnknownQueryParameters: false,
         coerceTypes: false,
       };

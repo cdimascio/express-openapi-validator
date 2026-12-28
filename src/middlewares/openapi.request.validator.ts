@@ -218,6 +218,7 @@ export class RequestValidator {
         apiDoc,
         path,
         schemaProperties,
+        this.options.allowReservedInQueryParameters,
       );
 
       mutator.modifyRequest(req);

@@ -58,6 +58,12 @@ export type ValidateRequestOpts = {
    * schemas](https://ajv.js.org/security.html#security-risks-of-trusted-schemas).
    */
   allErrors?: boolean;
+  /**
+   * Whether query parameters may contain reserved characters that are not url encoded.
+   *
+   * Applies to the query parameters that do not specify `allowReserved` in the spec.
+   */
+  allowReservedInQueryParameters?: boolean;
   allowUnknownQueryParameters?: boolean;
   coerceTypes?: boolean | 'array';
   removeAdditional?: boolean | 'all' | 'failing';
