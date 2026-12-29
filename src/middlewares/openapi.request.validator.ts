@@ -168,10 +168,8 @@ export class RequestValidator {
     );
 
     const arrayProperties = RequestParameterMutator.deepObjectArrays(
-      this.ajv,
       apiDoc,
       reqSchema.parameters,
-      resolvedParameterSchemas.query,
     );
     const knownQueryParams = allowUnknownQueryParameters
       ? undefined

@@ -23,6 +23,7 @@ export type Schema = Omit<
 export function localTarget<T = Schema>(
   root: object,
   ref: string,
+  withinResource = false,
 ): T | undefined {
   if (!ref.startsWith('#/')) return;
   let path: string;
@@ -33,11 +34,64 @@ export function localTarget<T = Schema>(
   }
   let node = root;
   for (const token of path.split('/')) {
+    // A pointer into another identified resource may need a different base.
+    if (withinResource && node !== root && typeof node?.['$id'] === 'string')
+      return;
     const part = token.replace(/~1/g, '/').replace(/~0/g, '~');
     if (!node || !Object.prototype.hasOwnProperty.call(node, part)) return;
     node = node[part];
   }
   return node as T;
+}
+
+// Reference siblings in 3.1 can change the wire shape. Only follow pointers
+// with annotations or resource declarations; leave other combinations to Ajv.
+const referenceMetadata = new Set([
+  '$ref',
+  '$id',
+  '$defs',
+  '$anchor',
+  '$dynamicAnchor',
+  '$comment',
+  'title',
+  'description',
+  'default',
+  'example',
+  'examples',
+  'deprecated',
+  'externalDocs',
+  'xml',
+  'readOnly',
+  'writeOnly',
+]);
+
+// Resolve only pointers whose resource is known, without compiling schemas.
+// Return the resource as well: properties and allOf members inherit its scope.
+export function scopedLocalSchema(
+  resource: object,
+  schema: Schema,
+  is31: boolean,
+): { schema: Schema; resource: object } | undefined {
+  let seen: Set<Schema>;
+  while (schema && typeof schema === 'object') {
+    if (is31 && schema.$id !== undefined) {
+      if (typeof schema.$id !== 'string' || !schema.$id) return;
+      resource = schema;
+    }
+    if (is31 && schema['$dynamicRef'] !== undefined) return;
+    if (schema.$ref === undefined) return { schema, resource };
+    if (typeof schema.$ref !== 'string') return;
+    if (
+      is31 &&
+      Object.keys(schema).some((key) => !referenceMetadata.has(key))
+    ) {
+      return;
+    }
+    seen ??= new Set<Schema>();
+    if (seen.has(schema)) return;
+    seen.add(schema);
+    schema = localTarget(resource, schema.$ref, is31);
+  }
 }
 
 // OpenAPI 3.1 expresses multiple types as an array, so "array" can be one
