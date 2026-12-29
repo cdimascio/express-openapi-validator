@@ -29,6 +29,9 @@ describe(packageJson.name, () => {
           .get(`/allow_reserved`, (req, res) => {
             res.json(req.body);
           })
+          .get(`/allow_reserved/array_no_explode`, (req, res) => {
+            res.json({ query: req.query });
+          })
           .get(`/no_explode`, (req, res) => {
             res.json({ query: req.query });
           })
@@ -171,5 +174,65 @@ describe(packageJson.name, () => {
       .then((r) => {
         expect(r.body.errors).to.be.an('array').with.length(1);
         expect(r.body.errors[0].path).to.equal('/query/tags');
+      }));
+
+  it('should preserve percent-encoded commas in explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a%2Cb,c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b', 'c']);
+      }));
+
+  it('should decode multiple percent-encoded elements in explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=one%2Ctwo,three%20four,five`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal([
+          'one,two',
+          'three four',
+          'five',
+        ]);
+      }));
+
+  it('should decode UTF-8 percent-encoded elements in explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=caf%C3%A9%2Ctea,milk`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['café,tea', 'milk']);
+      }));
+
+  it('should preserve = characters inside explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a,b=c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a', 'b=c']);
+      }));
+
+  it('should preserve ? characters inside explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a,b?c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a', 'b?c']);
+      }));
+
+  it('should preserve =, ?, and percent-encoded commas with allowReserved: true', async () =>
+    request(app)
+      .get(`${app.basePath}/allow_reserved/array_no_explode?tags=a%2Cb,c=d?e`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b', 'c=d?e']);
+      }));
+
+  it('should decode + as space with allowReserved: true on explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/allow_reserved/array_no_explode?tags=a+b,c%2Cd`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a b', 'c,d']);
       }));
 });

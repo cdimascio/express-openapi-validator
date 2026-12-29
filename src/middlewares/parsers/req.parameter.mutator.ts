@@ -64,9 +64,8 @@ export class RequestParameterMutator {
    */
   public modifyRequest(req: OpenApiRequest): void {
     const { parameters } = (<OpenApiRequestMetadata>req.openapi).schema;
-    const rawQuery = this.parseQueryStringUndecoded(
-      url.parse(req.originalUrl).query,
-    );
+    const rawQueryString = url.parse(req.originalUrl).query;
+    const rawQuery = this.parseQueryStringUndecoded(rawQueryString);
 
     req.query = this.handleBracketNotationQueryFields(req.query);
 
@@ -132,7 +131,7 @@ export class RequestParameterMutator {
           parameter.in,
           name,
           delimiter,
-          rawQuery,
+          rawQueryString,
         );
       } else if (type === 'array' && explode) {
         this.explodeJsonArrayAndMutateRequest(req, parameter.in, name);
@@ -285,7 +284,7 @@ export class RequestParameterMutator {
    * @param $in
    * @param name
    * @param delimiter
-   * @param rawQuery
+   * @param rawQueryString
    * @private
    */
   private parseJsonArrayAndMutateRequest(
@@ -293,7 +292,7 @@ export class RequestParameterMutator {
     $in: string,
     name: string,
     delimiter: string,
-    rawQuery: Map<string, string[]>,
+    rawQueryString: string | null,
   ): void {
     /**
      * array deserialization for query and params
@@ -302,11 +301,8 @@ export class RequestParameterMutator {
      * filter=foo%20bar%20baz
      */
     const field = REQUEST_FIELDS[$in];
-    const rawValues = [];
-    if (['query'].includes($in)) {
-      // perhaps split query from params
-      rawValues.concat(rawQuery.get(name) ?? []);
-    }
+    const rawValues =
+      $in === 'query' ? this.getRawQueryValues(rawQueryString, name) : [];
 
     let i = 0;
     if (req[field]?.[name]) {
@@ -318,9 +314,14 @@ export class RequestParameterMutator {
         // Currently, rawValue is only populated for query params
         // if the raw value contains a delimiter, decode manually
         // parse the decode value and update req[field][name]
-        const manuallyDecodedValues = rawValue
-          .split(delimiter)
-          .map((v) => decodeURIComponent(v));
+        const manuallyDecodedValues = rawValue.split(delimiter).map((v) => {
+          const normalized = v.replace(/\+/g, ' ');
+          try {
+            return decodeURIComponent(normalized);
+          } catch {
+            return normalized;
+          }
+        });
         req[field][name] = manuallyDecodedValues;
       } else {
         req[field][name] = value;
@@ -430,6 +431,20 @@ export class RequestParameterMutator {
       m.get(k)!.push(v);
       return m;
     }, new Map<string, string[]>());
+  }
+
+  private getRawQueryValues(qs: string | null, name: string): string[] {
+    if (!qs) return [];
+    const q = qs.startsWith('?') ? qs.slice(1) : qs;
+    const values: string[] = [];
+    for (const part of q.split('&')) {
+      const eq = part.indexOf('=');
+      const key = eq === -1 ? part : part.slice(0, eq);
+      if (key === name) {
+        values.push(eq === -1 ? undefined : part.slice(eq + 1));
+      }
+    }
+    return values;
   }
 
   private csvToKeyValuePairs(
