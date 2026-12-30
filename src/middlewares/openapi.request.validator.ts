@@ -22,7 +22,11 @@ import {
 } from '../framework/types';
 import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
-import { decodingSchema, needsOriginalValues } from './parsers/schema.traverser';
+import {
+  decodingSchema,
+  needsOriginalValues,
+  requiresContainer,
+} from './parsers/schema.traverser';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
   ContentType,
@@ -131,7 +135,7 @@ export class RequestValidator {
     const binary = metadata?.format === 'binary';
     const structured = !binary && Object.keys(body).length > 0;
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
-    const { parameters, resolvedParameterSchemas, constraints } =
+    const { parameters, resolvedParameterSchemas, constraints, contents } =
       schemaParser.parse(path, reqSchema.parameters);
     let validateConstraints: ValidateFunction;
     if (Object.keys(constraints).length) {
@@ -168,6 +172,15 @@ export class RequestValidator {
       binary ? {} : body,
       { general: this.ajv, body: this.ajvBody },
     );
+    // Classify once here so that requests never traverse the schema.
+    const { schemaEnv } = validator.validatorGeneral;
+    for (const { field, name } of contents) {
+      const schema = parameters[field].properties[name];
+      if (requiresContainer(this.ajv, schemaEnv, schema, is31)) {
+        resolvedParameterSchemas[field].jsonContainers ??= new Set<string>();
+        resolvedParameterSchemas[field].jsonContainers.add(name);
+      }
+    }
 
     const allowUnknownQueryParameters = !!(
       reqSchema['x-eov-allow-unknown-query-parameters'] ??

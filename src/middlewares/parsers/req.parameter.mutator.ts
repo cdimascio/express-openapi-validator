@@ -282,10 +282,15 @@ export class RequestParameterMutator {
 
     const { subtype, suffix } = parsedMediaType;
     const isMediaTypeJson = [subtype, suffix].includes('json');
-    if (isMediaTypeJson) {
-      const reqField = REQUEST_FIELDS[parameter.in];
-      this.parseJsonAndMutateRequest(req, reqField, name);
+    if (!isMediaTypeJson) return;
+    if (parameter.in !== 'query') {
+      // Handlers already receive other values (e.g. strings) as they were sent.
+      const field = REQUEST_FIELDS[parameter.in];
+      if (!this.parsedSchema[field]?.jsonContainers?.has(name)) return;
+      // Middleware such as cookie-parser may have decoded the value already.
+      if (typeof req[field]?.[name] !== 'string') return;
     }
+    this.parseJsonAndMutateRequest(req, parameter.in, name);
   }
 
   private handleFormExplode(

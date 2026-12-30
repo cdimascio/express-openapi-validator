@@ -173,6 +173,8 @@ export class ParametersSchemaParser {
     const constraints: Record<string, { properties: Record<string, object> }> =
       {};
     const schemas = { query: {}, headers: {}, params: {}, cookies: {} };
+    // Classified after Ajv has resolved the references of their schemas.
+    const contents: { field: string; name: string }[] = [];
 
     parameters.forEach((p) => {
       const parameter = dereferenceParameter(this._apiDocs, p);
@@ -210,6 +212,9 @@ export class ParametersSchemaParser {
         constraints[reqField] ??= { properties: {} };
         constraints[reqField].properties[name] = parsed.constraints;
       }
+      if (parameter.content && reqField !== 'query') {
+        contents.push({ field: reqField, name });
+      }
       if (reqField === 'query' && parameter.allowEmptyValue) {
         if (!schemas[reqField].allowEmptyValue) {
           schemas[reqField].allowEmptyValue = new Set<string>();
@@ -230,7 +235,12 @@ export class ParametersSchemaParser {
         ...resolvedParameterSchemas[field],
       };
     }
-    return { parameters: schemas, resolvedParameterSchemas, constraints };
+    return {
+      parameters: schemas,
+      resolvedParameterSchemas,
+      constraints,
+      contents,
+    };
   }
 
   private validateParameterType(
