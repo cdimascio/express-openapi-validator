@@ -302,6 +302,23 @@ describe('deepObject array properties (#657)', () => {
       .expect(200, { filter: { q: 'a', tag127: [7] } });
   });
 
+  it('treats a singleton array type list as a non-nullable array in 3.1', async () => {
+    const app = app31({
+      type: 'object',
+      properties: {
+        tags: { ...Tags, type: ['array'] },
+        strings: { type: ['array'], items: { type: 'string' } },
+      },
+    });
+    await request(app)
+      .get('/?filter[tags]=7&filter[strings]=')
+      .expect(200, { filter: { tags: [7], strings: [''] } });
+    await request(app)
+      .get('/?filter[tags]=7&filter[tags]=8')
+      .expect(200, { filter: { tags: [7, 8] } });
+    await request(app).get('/?filter[tags]=-1').expect(400);
+  });
+
   for (const type of [
     ['array', 'null'],
     ['null', 'array'],
