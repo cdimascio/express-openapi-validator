@@ -326,7 +326,7 @@ export class RequestParameterMutator {
         } else {
           const foundProperties = schema[key].reduce((acc2, obj) => {
             return obj.type === 'object'
-              ? acc2.concat(...Object.keys(obj.properties))
+              ? acc2.concat(...Object.keys(obj.properties ?? {}))
               : acc2;
           }, []);
           return foundProperties.length > 0
