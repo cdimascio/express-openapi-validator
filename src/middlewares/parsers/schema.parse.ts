@@ -1,14 +1,6 @@
-import {
-  decodingSchema,
-  localTarget,
-  requiresContainer,
-} from './schema.traverser';
+import { decodingSchema } from './schema.traverser';
 import { OpenAPIV3, ParametersSchema, BadRequest } from '../../framework/types';
-import {
-  dereferenceParameter,
-  dereferenceSchema,
-  normalizeParameter,
-} from './util';
+import { dereferenceParameter, normalizeParameter } from './util';
 import Ajv from 'ajv';
 
 const PARAM_TYPE = {
@@ -181,6 +173,8 @@ export class ParametersSchemaParser {
     const constraints: Record<string, { properties: Record<string, object> }> =
       {};
     const schemas = { query: {}, headers: {}, params: {}, cookies: {} };
+    // Classified after Ajv has resolved the references of their schemas.
+    const contents: { field: string; name: string }[] = [];
 
     parameters.forEach((p) => {
       const parameter = dereferenceParameter(this._apiDocs, p);
@@ -218,20 +212,8 @@ export class ParametersSchemaParser {
         constraints[reqField] ??= { properties: {} };
         constraints[reqField].properties[name] = parsed.constraints;
       }
-      // Classify once here so that requests never traverse the schema.
-      if (
-        parameter.content &&
-        reqField !== 'query' &&
-        requiresContainer(
-          schema,
-          (ref) =>
-            localTarget(this._apiDocs, ref) ??
-            (dereferenceSchema(this._ajv, ref) as OpenAPIV3.SchemaObject),
-          this._apiDocs.openapi.startsWith('3.1.'),
-        )
-      ) {
-        resolvedParameterSchemas[reqField].jsonContainers ??= new Set<string>();
-        resolvedParameterSchemas[reqField].jsonContainers.add(name);
+      if (parameter.content && reqField !== 'query') {
+        contents.push({ field: reqField, name });
       }
       if (reqField === 'query' && parameter.allowEmptyValue) {
         if (!schemas[reqField].allowEmptyValue) {
@@ -253,7 +235,12 @@ export class ParametersSchemaParser {
         ...resolvedParameterSchemas[field],
       };
     }
-    return { parameters: schemas, resolvedParameterSchemas, constraints };
+    return {
+      parameters: schemas,
+      resolvedParameterSchemas,
+      constraints,
+      contents,
+    };
   }
 
   private validateParameterType(

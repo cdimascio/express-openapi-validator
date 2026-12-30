@@ -208,3 +208,192 @@ describe('parameters with JSON content', () => {
     });
   });
 });
+
+describe('parameters with JSON content and OpenAPI 3.1 $id resources', () => {
+  let app: AppWithServer;
+
+  const base = 'https://example.com';
+  // One object in two resources. Its reference means something else in each.
+  const shared = { $ref: 'shared' };
+  const components = {
+    // Relative references outside a resource would find these schemas.
+    Foo: { $id: 'foo', type: 'object' },
+    Bar: { $id: 'bar', type: 'string' },
+    Anchored: { $anchor: 'text', type: 'object' },
+    First: {
+      $id: `${base}/first/`,
+      $defs: { S: { $id: 'shared', type: 'object' } },
+      allOf: [shared],
+    },
+    Second: {
+      $id: `${base}/second/`,
+      $defs: { S: { $id: 'shared', description: 'any value' } },
+      allOf: [shared],
+    },
+  };
+  const strings = {
+    relativeRef: {
+      $id: `${base}/resource`,
+      $defs: { S: { $id: 'foo', type: 'string' } },
+      $ref: 'foo',
+    },
+    nestedId: {
+      $id: `${base}/a/root`,
+      anyOf: [
+        {
+          $id: 'b/nested',
+          $defs: { S: { $id: 'foo', type: 'string' } },
+          $ref: 'foo',
+        },
+      ],
+    },
+    anchor: {
+      $id: `${base}/anchor`,
+      $defs: { S: { $anchor: 'text', type: 'string' } },
+      allOf: [{ $ref: '#text' }],
+    },
+    // Only the first alternative requires an object.
+    sharedObject: {
+      anyOf: [{ $ref: `${base}/first/` }, { $ref: `${base}/second/` }],
+    },
+  };
+  const containers = {
+    relativeRef: {
+      $id: `${base}/container`,
+      $defs: { S: { $id: 'bar', type: 'object' } },
+      $ref: 'bar',
+    },
+    pointer: {
+      $id: `${base}/pointer`,
+      $defs: { S: { type: 'object' } },
+      allOf: [{ $ref: '#/$defs/S' }],
+    },
+    sharedObject: {
+      allOf: [{ $ref: `${base}/second/` }, { $ref: `${base}/first/` }],
+    },
+  };
+  const cyclic = {
+    $id: `${base}/cycle`,
+    allOf: [{ type: 'object' }, { $ref: 'cycle' }],
+  };
+  // Not a component, so each operation holds its own resource.
+  const inline = {
+    $id: `${base}/inline/`,
+    $defs: { S: { $id: 'target', type: 'object' } },
+    $ref: 'target',
+  };
+
+  const schemas: Record<string, object> = { ...components };
+  const paths = {};
+  const operation = (location: string, schema: object) => ({
+    parameters: [
+      {
+        name: 'filter',
+        in: location,
+        content: { 'application/json': { schema } },
+      },
+    ],
+    responses: { 200: { description: 'ok' } },
+  });
+  const addComponent = (path: string, name: string, schema: object) => {
+    schemas[name] = schema;
+    ['header', 'cookie'].forEach((location) => {
+      const ref = { $ref: `#/components/schemas/${name}` };
+      paths[`/${path}/${location}`] = { get: operation(location, ref) };
+    });
+  };
+  Object.entries(strings).forEach(([kind, schema]) =>
+    addComponent(`string/${kind}`, `String_${kind}`, schema),
+  );
+  Object.entries(containers).forEach(([kind, schema]) =>
+    addComponent(`container/${kind}`, `Container_${kind}`, schema),
+  );
+  addComponent('cyclic', 'Cyclic', cyclic);
+  paths['/inline/header'] = {
+    post: {
+      ...operation('header', inline),
+      requestBody: {
+        content: {
+          'application/json': { schema: { type: 'object' } },
+          'text/plain': { schema: { type: 'string' } },
+        },
+      },
+    },
+  };
+
+  before(async () => {
+    const apiSpec = {
+      openapi: '3.1.0',
+      info: { title: 'Parameter content', version: '1.0.0' },
+      servers: [{ url: '/v1' }],
+      paths,
+      components: { schemas },
+    } as unknown as OpenAPIV3.DocumentV3_1;
+    app = await createApp({ apiSpec }, 3005, (app) => {
+      Object.keys(paths).forEach((path) => {
+        app.all(`/v1${path}`, (req, res) => {
+          const { filter } = path.endsWith('header')
+            ? req.headers
+            : req.cookies;
+          res.json(filter ?? null);
+        });
+      });
+    });
+  });
+
+  after(() => {
+    app.server.close();
+  });
+
+  const json = '{"id":1}';
+  // cookie-parser decodes a j: cookie, here to the string '{"id":1}'.
+  const cookie = `filter=${encodeURIComponent('j:' + JSON.stringify(json))}`;
+
+  Object.keys(strings).forEach((kind) => {
+    it(`should not parse a header that may be a string (${kind})`, async () => {
+      const res = await request(app)
+        .get(`/v1/string/${kind}/header`)
+        .set('filter', json)
+        .expect(200);
+      expect(res.body).to.equal(json);
+    });
+
+    it(`should keep a decoded cookie that may be a string (${kind})`, async () => {
+      const res = await request(app)
+        .get(`/v1/string/${kind}/cookie`)
+        .set('Cookie', cookie)
+        .expect(200);
+      expect(res.body).to.equal(json);
+    });
+  });
+
+  Object.keys(containers).forEach((kind) => {
+    it(`should parse a header that must be an object (${kind})`, async () => {
+      const res = await request(app)
+        .get(`/v1/container/${kind}/header`)
+        .set('filter', json)
+        .expect(200);
+      expect(res.body).to.deep.equal({ id: 1 });
+    });
+  });
+
+  it('should not parse a header whose schema refers to itself by a relative reference', async () => {
+    await request(app).get('/v1/cyclic/header').set('filter', json).expect(400);
+  });
+
+  it('should resolve an inline resource each time its operation is compiled', async () => {
+    // Every body media type compiles the operation again.
+    for (const [type, body] of [
+      ['application/json', '{}'],
+      ['text/plain', 'text'],
+    ]) {
+      const res = await request(app)
+        .post('/v1/inline/header')
+        .set('filter', json)
+        .set('Content-Type', type)
+        .send(body)
+        .expect(200);
+      expect(res.body).to.deep.equal({ id: 1 });
+    }
+  });
+});

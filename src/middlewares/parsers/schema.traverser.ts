@@ -1,3 +1,6 @@
+import Ajv from 'ajv';
+import { SchemaEnv } from 'ajv/dist/compile';
+import { resolveUrl } from 'ajv/dist/compile/resolve';
 import { OpenAPIV3 } from '../../framework/types';
 
 // A Schema Object may combine a type, a reference and multiple applicators.
@@ -224,29 +227,37 @@ const containerTypes = ['object', 'array', 'null'];
 
 // Whether only an object or array (or null) can match, so that a raw string
 // never does. Resolve once while compiling an operation, never per request.
+// root is the compiled validator that holds the schema. Look up the references
+// Ajv resolved there, so that both agree on the target within an $id resource.
 export function requiresContainer(
+  ajv: Ajv,
+  root: SchemaEnv,
   schema: Schema,
-  resolve: (ref: string) => Schema | undefined,
   is31: boolean,
 ): boolean {
-  // Shared schemas are visited once. undefined marks a schema in progress.
-  const results = new Map<Schema, boolean | undefined>();
+  const { uriResolver } = ajv.opts;
+  // Shared schemas are visited once for each base URI, since it decides what
+  // their references mean. undefined marks a schema in progress.
+  const results = new Map<string, Map<Schema, boolean | undefined>>();
   let cyclic = false;
-  const required = (node: Schema): boolean => {
+  const required = (node: Schema, baseId: string, root: SchemaEnv): boolean => {
     if (!node) return false;
-    if (results.has(node)) {
-      cyclic ||= results.get(node) === undefined;
-      return !!results.get(node);
+    if (!results.has(baseId)) results.set(baseId, new Map());
+    const visited = results.get(baseId);
+    if (visited.has(node)) {
+      cyclic ||= visited.get(node) === undefined;
+      return !!visited.get(node);
     }
-    results.set(node, undefined);
-    const target = !!node.$ref && required(resolve(node.$ref));
+    visited.set(node, undefined);
+    const target = !!node.$ref && referenced(node.$ref, baseId, root);
     // A 3.0 Reference Object ignores its siblings.
     let result = target;
     if (!node.$ref || is31) {
+      const member = (child: Schema) => nested(child, baseId, root);
       // Visit every member, without short-circuiting, to find each cycle.
-      const allOf = (node.allOf ?? []).map(required);
-      const oneOf = node.oneOf?.map(required);
-      const anyOf = node.anyOf?.map(required);
+      const allOf = (node.allOf ?? []).map(member);
+      const oneOf = node.oneOf?.map(member);
+      const anyOf = node.anyOf?.map(member);
       result ||=
         (!!node.type &&
           [].concat(node.type).every((t) => containerTypes.includes(t))) ||
@@ -254,10 +265,23 @@ export function requiresContainer(
         !!oneOf?.every(Boolean) ||
         !!anyOf?.every(Boolean);
     }
-    results.set(node, result);
+    visited.set(node, result);
     return result;
+  };
+  const nested = (node: Schema, baseId: string, root: SchemaEnv) =>
+    required(
+      node,
+      node?.$id ? resolveUrl(uriResolver, baseId, node.$id) : baseId,
+      root,
+    );
+  const referenced = (ref: string, baseId: string, root: SchemaEnv) => {
+    const target = root.refs[resolveUrl(uriResolver, baseId, ref)];
+    return target instanceof SchemaEnv
+      ? required(target.schema as Schema, target.baseId, target.root)
+      : // Ajv only inlines a target that has no references of its own.
+        required(target as Schema, baseId, root);
   };
   // A cycle through references and compositions never consumes input, so no
   // value can pass it. Leave such a parameter as it was sent.
-  return required(schema) && !cyclic;
+  return nested(schema, root.baseId, root) && !cyclic;
 }
