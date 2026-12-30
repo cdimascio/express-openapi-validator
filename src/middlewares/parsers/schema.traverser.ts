@@ -81,6 +81,8 @@ export function scopedLocalSchema(
     if (is31 && schema['$dynamicRef'] !== undefined) return;
     if (schema.$ref === undefined) return { schema, resource };
     if (typeof schema.$ref !== 'string') return;
+    // Ajv splits before decoding, so an encoded slash can change the target.
+    if (/%2f/i.test(schema.$ref)) return;
     if (
       is31 &&
       Object.keys(schema).some((key) => !referenceMetadata.has(key))

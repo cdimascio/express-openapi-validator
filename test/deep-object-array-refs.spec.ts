@@ -199,6 +199,25 @@ describe('deepObject array properties (#657)', () => {
       });
   });
 
+  it('leaves encoded slashes in scoped references to Ajv', async () => {
+    const app = app31({
+      $id: 'https://example.org/filter',
+      type: 'object',
+      $defs: {
+        'A/items': { type: 'string' },
+        A: { type: 'array', items: Tags },
+      },
+      properties: {
+        q: { $ref: '#/$defs/A%2Fitems' },
+        r: { $ref: '#/$defs/A%2fitems' },
+        tags: { $ref: '#/$defs/A/items' },
+      },
+    });
+    await request(app)
+      .get('/?filter[q]=a&filter[r]=b&filter[tags]=7')
+      .expect(200, { filter: { q: 'a', r: 'b', tags: [7] } });
+  });
+
   it('follows scoped pointer chains and decodes escaped pointer tokens', () => {
     const inner = {
       $id: 'https://example.org/inner-tags',
