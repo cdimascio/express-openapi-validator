@@ -119,6 +119,40 @@ describe(packageJson.name, () => {
       expect(e.message).to.contain('must be string');
     }
   });
+
+  it('returns undefined for mutable bodies and a validated copy for frozen bodies with mutating options', () => {
+    const v = new ResponseValidator(cloneDeep(apiSpec), {
+      formats: { 'date-time': true },
+      strict: false,
+      removeAdditional: true,
+      coerceTypes: true,
+    });
+    const responses = petsResponseSchema();
+    const validators = v._getOrBuildValidator(fakeReq, responses);
+
+    const mutableBody = [{ id: 1, name: 'spot', tag: 'dog' }];
+    expect(
+      v._validate({
+        validators,
+        body: mutableBody,
+        statusCode: 200,
+        path: '/some-path',
+        accepts: [],
+      }),
+    ).to.equal(undefined);
+
+    const frozenItem = Object.freeze({ id: '7', name: 'rex', tag: 'dog' });
+    const frozenBody = Object.freeze([frozenItem]);
+    const validated = v._validate({
+      validators,
+      body: frozenBody,
+      statusCode: 200,
+      path: '/some-path',
+      accepts: [],
+    });
+    expect(validated).to.deep.equal([{ id: 7, name: 'rex', tag: 'dog' }]);
+    expect(frozenItem.id).to.equal('7');
+  });
 });
 function petsResponseSchema(): OpenAPIV3.ResponsesObject {
   return {

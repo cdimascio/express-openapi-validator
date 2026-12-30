@@ -888,3 +888,313 @@ describe('serdes array parameter constraints', () => {
     await get(JSON.stringify({ at: utc, name: 'n' })).expect(200, { name: 'n' });
   });
 });
+
+describe('frozen response serialization (#834)', () => {
+  const createFrozenApp = (
+    handler: express.RequestHandler,
+    validateResponses: boolean | { removeAdditional?: boolean } = true,
+  ) => {
+    const testApp = express();
+    testApp.use(
+      middleware({
+        validateResponses,
+        serDes: [
+          date,
+          dateTime,
+          {
+            format: 'mongo-objectid',
+            deserialize: (s) => new ObjectID(s),
+            serialize: (o) => o.toString(),
+          },
+        ],
+        apiSpec: {
+          openapi: '3.0.3',
+          info: { title: 'Frozen response test', version: '1.0.0' },
+          paths: {
+            '/frozen': {
+              get: {
+                responses: {
+                  '200': {
+                    description: 'OK',
+                    content: {
+                      'application/json': {
+                        schema: {
+                          type: 'object',
+                          additionalProperties: false,
+                          properties: {
+                            id: { type: 'string', format: 'mongo-objectid' },
+                            createdAt: { type: 'string', format: 'date-time' },
+                            createdDate: { type: 'string', format: 'date' },
+                            secret: { type: 'string', writeOnly: true },
+                            nested: {
+                              type: 'array',
+                              items: {
+                                type: 'object',
+                                properties: {
+                                  updatedAt: { type: 'string', format: 'date-time' },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+    testApp.get('/frozen', handler);
+    testApp.use((err, req, res, next) => {
+      res.status(err.status ?? 500).json({
+        message: err.message,
+        errors: err.errors,
+      });
+    });
+    return testApp;
+  };
+
+  it('serializes and validates top-level and nested frozen response objects', async () => {
+    const d = new Date('2020-12-20T07:28:19.213Z');
+    const id = Object.freeze(new ObjectID('5fdefd13a6640bb5fb5fa925'));
+    const nestedItem = Object.freeze({ updatedAt: d });
+    const body = Object.freeze({
+      id,
+      createdAt: d,
+      createdDate: d,
+      nested: Object.freeze([nestedItem]),
+    });
+    const testApp = createFrozenApp((req, res) => {
+      res.json(body);
+    });
+
+    const res = await request(testApp).get('/frozen').expect(200);
+    expect(res.body).to.deep.equal({
+      id: '5fdefd13a6640bb5fb5fa925',
+      createdAt: '2020-12-20T07:28:19.213Z',
+      createdDate: '2020-12-20',
+      nested: [{ updatedAt: '2020-12-20T07:28:19.213Z' }],
+    });
+    expect(Object.isFrozen(body)).to.equal(true);
+    expect(body.createdDate).to.equal(d);
+    expect(nestedItem.updatedAt).to.equal(d);
+  });
+
+  it('serializes mutable outer properties alongside frozen nested items', async () => {
+    const d = new Date('2020-12-20T07:28:19.213Z');
+    const testApp = createFrozenApp((req, res) => {
+      res.json({
+        id: new ObjectID('5fdefd13a6640bb5fb5fa925'),
+        createdAt: d,
+        nested: [Object.freeze({ updatedAt: d })],
+      });
+    });
+
+    const res = await request(testApp).get('/frozen').expect(200);
+    expect(res.body).to.deep.equal({
+      id: '5fdefd13a6640bb5fb5fa925',
+      createdAt: '2020-12-20T07:28:19.213Z',
+      nested: [{ updatedAt: '2020-12-20T07:28:19.213Z' }],
+    });
+  });
+
+  it('handles frozen response bodies with removeAdditional and writeOnly', async () => {
+    const d = new Date('2020-12-20T07:28:19.213Z');
+    const testApp = createFrozenApp(
+      (req, res) => {
+        const body = Object.freeze({
+          id: new ObjectID('5fdefd13a6640bb5fb5fa925'),
+          createdAt: d,
+          secret: 'top-secret',
+          extra: 'drop-me',
+        });
+        res.json(body);
+      },
+      { removeAdditional: true },
+    );
+
+    const res = await request(testApp).get('/frozen').expect(200);
+    expect(res.body).to.deep.equal({
+      id: '5fdefd13a6640bb5fb5fa925',
+      createdAt: '2020-12-20T07:28:19.213Z',
+    });
+  });
+
+  it('handles non-writable properties defined via Object.defineProperty', async () => {
+    const d = new Date('2020-12-20T07:28:19.213Z');
+    const body: Record<string, unknown> = {};
+    Object.defineProperty(body, 'createdAt', {
+      value: d,
+      writable: false,
+      enumerable: true,
+      configurable: false,
+    });
+    const testApp = createFrozenApp((req, res) => {
+      res.json(body);
+    });
+
+    const res = await request(testApp).get('/frozen').expect(200);
+    expect(res.body).to.deep.equal({
+      createdAt: '2020-12-20T07:28:19.213Z',
+    });
+
+    const hidden: Record<string, unknown> = {
+      createdDate: d,
+    };
+    Object.defineProperty(hidden, 'createdAt', {
+      value: d,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
+    const hiddenApp = createFrozenApp((req, res) => {
+      res.json(hidden);
+    });
+
+    const hiddenRes = await request(hiddenApp).get('/frozen').expect(200);
+    expect(hiddenRes.body).to.deep.equal({
+      createdDate: '2020-12-20',
+    });
+  });
+
+  it('still reports serializer and format failures on frozen objects', async () => {
+    const throwingApp = createFrozenApp((req, res) => {
+      res.json(Object.freeze({ createdAt: 123 }));
+    });
+    const r1 = await request(throwingApp).get('/frozen').expect(500);
+    expect(r1.body.message).to.equal('/response/createdAt format is invalid');
+
+    const badFormatApp = createFrozenApp((req, res) => {
+      res.json(Object.freeze({ createdAt: new BadDate() }));
+    });
+    const r2 = await request(badFormatApp).get('/frozen').expect(500);
+    expect(r2.body.message).to.equal(
+      '/response/createdAt must match format "date-time"',
+    );
+  });
+
+  it('preserves Symbol and #private fields on custom instances inside frozen responses', async () => {
+    const symId = Symbol('id');
+    class CustomId {
+      #secretPrefix = 'id:';
+      constructor(val: string) {
+        this[symId] = val;
+      }
+      toString() {
+        return `${this.#secretPrefix}${this[symId]}`;
+      }
+    }
+
+    const d = new Date('2020-12-20T07:28:19.213Z');
+    const testApp = createFrozenApp((req, res) => {
+      res.json(
+        Object.freeze({
+          id: Object.freeze(new CustomId('abc')),
+          createdAt: d,
+        }),
+      );
+    });
+
+    const res = await request(testApp).get('/frozen').expect(200);
+    expect(res.body).to.deep.equal({
+      id: 'id:abc',
+      createdAt: '2020-12-20T07:28:19.213Z',
+    });
+  });
+
+  it('handles getters returning frozen objects, prototype getters, and frozen prototypes', async () => {
+    const d = new Date('2020-12-20T07:28:19.213Z');
+
+    const getterApp = createFrozenApp((req, res) => {
+      let cached = Object.freeze([{ updatedAt: d }]);
+      res.json({
+        get nested() {
+          return cached;
+        },
+        set nested(v) {
+          cached = v;
+        },
+      });
+    });
+    const r1 = await request(getterApp).get('/frozen').expect(200);
+    expect(r1.body.nested).to.deep.equal([
+      { updatedAt: '2020-12-20T07:28:19.213Z' },
+    ]);
+
+    const protoApp = createFrozenApp((req, res) => {
+      const derived = Object.create(Object.freeze({ createdAt: d }));
+      res.json(derived);
+    });
+    const r2 = await request(protoApp).get('/frozen').expect(200);
+    expect(r2.body).to.deep.equal({
+      createdAt: '2020-12-20T07:28:19.213Z',
+    });
+
+    class ProtoGetter {
+      private _d!: Date;
+      constructor(val: Date) {
+        Object.defineProperty(this, '_d', { value: val, enumerable: false });
+      }
+      get createdAt() {
+        return this._d;
+      }
+      toJSON() {
+        return { createdAt: this._d.toISOString() };
+      }
+    }
+    const classGetterApp = createFrozenApp((req, res) => {
+      res.json(new ProtoGetter(d));
+    });
+    const r3 = await request(classGetterApp).get('/frozen').expect(200);
+    expect(r3.body).to.deep.equal({
+      createdAt: '2020-12-20T07:28:19.213Z',
+    });
+  });
+
+  it('applies removeAdditional and coerceTypes to frozen bodies without throwing keywords', async () => {
+    const testApp = express();
+    testApp.use(
+      middleware({
+        validateResponses: {
+          removeAdditional: true,
+          coerceTypes: true,
+        },
+        apiSpec: {
+          openapi: '3.0.3',
+          info: { title: 'Frozen ajv opts', version: '1.0.0' },
+          paths: {
+            '/strict': {
+              get: {
+                responses: {
+                  '200': {
+                    description: 'OK',
+                    content: {
+                      'application/json': {
+                        schema: {
+                          type: 'object',
+                          additionalProperties: false,
+                          properties: {
+                            count: { type: 'integer' },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+    testApp.get('/strict', (req, res) => {
+      res.json(Object.freeze({ count: '42', extra: 'drop' }));
+    });
+
+    const res = await request(testApp).get('/strict').expect(200);
+    expect(res.body).to.deep.equal({ count: 42 });
+  });
+});
