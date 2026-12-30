@@ -166,11 +166,7 @@ describe(packageJson.name, () => {
         // testArrayNoExplode is set to form, explode false
         request(apps[i])
           .get(`${basePath}/pets`)
-          .query({
-            limit: 10,
-            test: 'one',
-            testArrayNoExplode: 'foo,bar,baz',
-          })
+          .query(`limit=10&test=one&testArrayNoExplode=foo,bar,baz`)
           .set('Accept', 'application/json')
           .expect('Content-Type', /json/)
           .expect(200));
@@ -191,7 +187,7 @@ describe(packageJson.name, () => {
               );
           }));
 
-      it('should return 200 when separated array in query param', async () =>
+      it('should treat percent-encoded commas as part of one item when explode is false', async () =>
         request(apps[i])
           .get(`${basePath}/pets`)
           .query(
@@ -199,16 +195,18 @@ describe(packageJson.name, () => {
           )
           .set('Accept', 'application/json')
           .expect('Content-Type', /json/)
-          .expect(200));
+          .expect(400)
+          .then(r => {
+            expect(r.body.errors).to.have.length(1);
+            expect(r.body.errors[0].path).to.equal(
+              '/query/testArrayNoExplode/0',
+            );
+          }));
 
       it('should return 400 when improper separated array in query param', async () =>
         request(apps[i])
           .get(`${basePath}/pets`)
-          .query({
-            limit: 10,
-            test: 'one',
-            testArrayNoExplode: 'foo,bar,test',
-          })
+          .query(`limit=10&test=one&testArrayNoExplode=foo,bar,test`)
           .set('Accept', 'application/json')
           .expect('Content-Type', /json/)
           .expect(400)
