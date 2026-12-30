@@ -276,6 +276,25 @@ describe('parameters with JSON content and OpenAPI 3.1 $id resources', () => {
     $id: `${base}/cycle`,
     allOf: [{ type: 'object' }, { $ref: 'cycle' }],
   };
+  const dynamicCycles = {
+    direct: {
+      $id: `${base}/dynamic-cycle`,
+      $dynamicAnchor: 'node',
+      type: 'object',
+      $dynamicRef: '#node',
+    },
+    composed: {
+      $id: `${base}/dynamic-composed-cycle`,
+      $dynamicAnchor: 'node',
+      allOf: [{ type: 'object' }, { $dynamicRef: '#node' }],
+    },
+  };
+  const dynamicTree = {
+    $id: `${base}/dynamic-tree`,
+    $dynamicAnchor: 'node',
+    type: 'object',
+    properties: { child: { $dynamicRef: '#node' } },
+  };
   // Not a component, so each operation holds its own resource.
   const inline = {
     $id: `${base}/inline/`,
@@ -309,6 +328,10 @@ describe('parameters with JSON content and OpenAPI 3.1 $id resources', () => {
     addComponent(`container/${kind}`, `Container_${kind}`, schema),
   );
   addComponent('cyclic', 'Cyclic', cyclic);
+  Object.entries(dynamicCycles).forEach(([kind, schema]) =>
+    addComponent(`cyclic/dynamic/${kind}`, `DynamicCycle_${kind}`, schema),
+  );
+  addComponent('dynamic/tree', 'DynamicTree', dynamicTree);
   paths['/inline/header'] = {
     post: {
       ...operation('header', inline),
@@ -379,6 +402,36 @@ describe('parameters with JSON content and OpenAPI 3.1 $id resources', () => {
 
   it('should not parse a header whose schema refers to itself by a relative reference', async () => {
     await request(app).get('/v1/cyclic/header').set('filter', json).expect(400);
+  });
+
+  Object.keys(dynamicCycles).forEach((kind) => {
+    it(`should not parse a header with a same-instance dynamic cycle (${kind})`, async () => {
+      await request(app)
+        .get(`/v1/cyclic/dynamic/${kind}/header`)
+        .set('filter', json)
+        .expect(400);
+    });
+
+    it(`should not parse a cookie with a same-instance dynamic cycle (${kind})`, async () => {
+      await request(app)
+        .get(`/v1/cyclic/dynamic/${kind}/cookie`)
+        .set('Cookie', `filter=${encodeURIComponent(json)}`)
+        .expect(400);
+    });
+
+    it(`should accept an omitted optional parameter with a dynamic cycle (${kind})`, async () => {
+      await request(app).get(`/v1/cyclic/dynamic/${kind}/header`).expect(200);
+      await request(app).get(`/v1/cyclic/dynamic/${kind}/cookie`).expect(200);
+    });
+  });
+
+  it('should still parse a container with a productive dynamic reference in a property', async () => {
+    const tree = { child: { child: {} } };
+    const res = await request(app)
+      .get('/v1/dynamic/tree/header')
+      .set('filter', JSON.stringify(tree))
+      .expect(200);
+    expect(res.body).to.deep.equal(tree);
   });
 
   it('should resolve an inline resource each time its operation is compiled', async () => {

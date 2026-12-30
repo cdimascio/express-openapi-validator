@@ -14,6 +14,7 @@ export type Schema = Omit<
   $id?: string;
   $anchor?: string;
   $dynamicAnchor?: string;
+  $dynamicRef?: string;
   allOf?: Schema[];
   oneOf?: Schema[];
   anyOf?: Schema[];
@@ -295,13 +296,20 @@ export function requiresContainer(
   // Shared schemas are visited once for each base URI, since it decides what
   // their references mean. undefined marks a schema in progress.
   const results = new Map<string, Map<Schema, boolean | undefined>>();
-  let cyclic = false;
+  let unsafe = false;
   const required = (node: Schema, baseId: string, root: SchemaEnv): boolean => {
     if (!node) return false;
+    // A same-instance dynamic reference can resolve to a cycle at runtime.
+    // Do not guess its target or change the parameter's legacy decoding.
+    // References in properties/items are not visited by this classification.
+    if (is31 && node.$dynamicRef !== undefined) {
+      unsafe = true;
+      return false;
+    }
     if (!results.has(baseId)) results.set(baseId, new Map());
     const visited = results.get(baseId);
     if (visited.has(node)) {
-      cyclic ||= visited.get(node) === undefined;
+      unsafe ||= visited.get(node) === undefined;
       return !!visited.get(node);
     }
     visited.set(node, undefined);
@@ -337,7 +345,7 @@ export function requiresContainer(
       : // Ajv only inlines a target that has no references of its own.
         required(target as Schema, baseId, root);
   };
-  // A cycle through references and compositions never consumes input, so no
-  // value can pass it. Leave such a parameter as it was sent.
-  return nested(schema, root.baseId, root) && !cyclic;
+  // Leave same-instance cycles and dynamic references unparsed rather than
+  // enabling validation recursion that the legacy decoding did not trigger.
+  return nested(schema, root.baseId, root) && !unsafe;
 }
