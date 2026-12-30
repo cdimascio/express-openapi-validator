@@ -118,7 +118,11 @@ describe(packageJson.name, () => {
           .to.have.property('message')
           .that.equals("Empty value found for query parameter 'breed'");
         expect(r.body.errors).to.be.an('array').with.length(1);
-        expect(r.body.errors[0].path).to.equal('/query/breed');
+        expect(r.body.errors[0]).to.deep.equal({
+          path: '/query/breed',
+          message: "Empty value found for query parameter 'breed'",
+          errorCode: 'empty.openapi.validation',
+        });
       }));
 
   it('should allow empty query param value with allowEmptyValue: true', async () =>

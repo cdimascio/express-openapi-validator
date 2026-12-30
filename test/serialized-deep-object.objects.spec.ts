@@ -35,6 +35,23 @@ describe(packageJson.name, () => {
     app.server.close();
   });
 
+  it('wraps one deepObject array value before item validation (#657)', async () => {
+    const response = await request(app)
+      .get(`${app.basePath}/deep_object?settings[tag_ids]=7&settings[state]=pending`)
+      .expect(200);
+    expect(response.body.settings).to.deep.equal({
+      tag_ids: [7],
+      state: 'pending',
+      greeting: 'hello',
+    });
+  });
+
+  it('still enforces constraints on the single array item', async () => {
+    await request(app)
+      .get(`${app.basePath}/deep_object?settings[tag_ids]=-1`)
+      .expect(400);
+  });
+
   it('should explode deepObject and set default', async () =>
     request(app)
       .get(`${app.basePath}/deep_object_2`)

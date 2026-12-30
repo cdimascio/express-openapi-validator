@@ -9,6 +9,7 @@ import {
 } from '../../framework/types';
 import * as url from 'url';
 import { dereferenceParameter, normalizeParameter } from './util';
+import { scopedLocalSchema } from './schema.traverser';
 import * as mediaTypeParser from 'media-typer';
 import * as contentTypeParser from 'content-type';
 import { parse } from 'qs';
@@ -51,6 +52,7 @@ export class RequestParameterMutator {
     apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     path: string,
     parsedSchema: ValidationSchema,
+    private readonly arrayProperties?: ReadonlyMap<string, ReadonlyMap<string, boolean>>,
     allowReservedInQueryParameters: boolean = false,
   ) {
     this.ajv = ajv;
@@ -58,6 +60,60 @@ export class RequestParameterMutator {
     this.path = path;
     this.parsedSchema = parsedSchema;
     this.allowReservedInQueryParameters = allowReservedInQueryParameters;
+  }
+
+  // Build once per cached middleware. Each property maps to its nullable flag.
+  static deepObjectArrays(
+    apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+    parameters: (ParameterObject | ReferenceObject)[] = [],
+  ) {
+    const is31 = apiDoc.openapi.startsWith('3.1.');
+    const arrays = new Map<string, Map<string, boolean>>();
+    for (const entry of parameters) {
+      const param = dereferenceParameter(apiDoc, entry);
+      if (param.in !== 'query' || param.style !== 'deepObject') continue;
+
+      // Use the original parameter schema, rather than a merged decoding
+      // schema which may have lost the resource of a referenced property.
+      const root = scopedLocalSchema(apiDoc, param.schema, is31);
+      if (!root) continue;
+      const parts = [root];
+      for (const member of root.schema.allOf ?? []) {
+        parts.push(scopedLocalSchema(root.resource, member, is31));
+      }
+      // An unresolved member may constrain the same fields. Do not guess.
+      if (parts.some((part) => !part)) continue;
+
+      const fields = new Map<string, boolean>();
+      const seen = parts.length > 1 ? new Set<string>() : undefined;
+      for (const part of parts) {
+        for (const [key, property] of Object.entries(
+          part.schema.properties ?? {},
+        )) {
+          // Leave multiple definitions of the same field to the validator.
+          if (seen?.has(key)) {
+            fields.delete(key);
+            continue;
+          }
+          seen?.add(key);
+          const field = scopedLocalSchema(part.resource, property, is31)
+            ?.schema;
+          if (field?.type === 'array') {
+            fields.set(key, field.nullable === true);
+          } else if (
+            is31 &&
+            Array.isArray(field?.type) &&
+            field.type.length === 2 &&
+            field.type.includes('array') &&
+            field.type.includes('null')
+          ) {
+            fields.set(key, true);
+          }
+        }
+      }
+      if (fields.size) arrays.set(param.name, fields);
+    }
+    return arrays.size ? arrays : undefined;
   }
 
   /**
@@ -189,8 +245,26 @@ export class RequestParameterMutator {
       return defaultValue;
     };
 
-    if (!req.query?.[name]) {
+    const value = req.query?.[name];
+    if (!value) {
       req.query[name] = getDefaultSchemaValue();
+    } else if (
+      this.arrayProperties &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
+      const fields = this.arrayProperties.get(name);
+      if (fields) {
+        for (const key of Object.keys(value)) {
+          const nullable = fields.get(key);
+          if (nullable === undefined) continue;
+          const item = value[key];
+          // Leave empty nullable values for Ajv to coerce to null.
+          if (typeof item === 'string' && !(nullable && item === '')) {
+            value[key] = [item];
+          }
+        }
+      }
     }
     this.parseJsonAndMutateRequest(req, 'query', name);
     // TODO handle url encoded?

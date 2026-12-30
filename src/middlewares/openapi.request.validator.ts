@@ -174,6 +174,10 @@ export class RequestValidator {
       this.warnUnknownQueryParametersKeyword(reqSchema)
     );
 
+    const arrayProperties = RequestParameterMutator.deepObjectArrays(
+      apiDoc,
+      reqSchema.parameters,
+    );
     const knownQueryParams = allowUnknownQueryParameters
       ? undefined
       : this.knownQueryParams(
@@ -218,6 +222,7 @@ export class RequestValidator {
         apiDoc,
         path,
         schemaProperties,
+        arrayProperties,
         this.options.allowReservedInQueryParameters,
       );
 
@@ -394,9 +399,12 @@ export class RequestValidator {
           message: `Unknown query parameter '${q}'`,
         });
       } else if (!allowedEmpty?.has(q) && (query[q] === '' || null)) {
+        const path = `/query/${q}`;
+        const message = `Empty value found for query parameter '${q}'`;
         throw new BadRequest({
-          path: `/query/${q}`,
-          message: `Empty value found for query parameter '${q}'`,
+          path,
+          message,
+          errors: [{ path, message, errorCode: 'empty.openapi.validation' }],
         });
       }
     }
