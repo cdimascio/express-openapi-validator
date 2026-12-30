@@ -97,14 +97,17 @@ export class RequestParameterMutator {
             ?.schema;
           if (field?.type === 'array') {
             fields.set(key, field.nullable === true);
-          } else if (
-            is31 &&
-            Array.isArray(field?.type) &&
-            field.type.length === 2 &&
-            field.type.includes('array') &&
-            field.type.includes('null')
-          ) {
-            fields.set(key, true);
+          } else if (is31 && Array.isArray(field?.type)) {
+            const types = field.type;
+            if (types.length === 1 && types[0] === 'array') {
+              fields.set(key, false);
+            } else if (
+              types.length === 2 &&
+              types.includes('array') &&
+              types.includes('null')
+            ) {
+              fields.set(key, true);
+            }
           }
         }
       }
