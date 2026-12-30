@@ -1,4 +1,6 @@
+import * as fs from 'fs';
 import * as path from 'path';
+import * as yaml from 'js-yaml';
 import { expect } from 'chai';
 import * as request from 'supertest';
 import { createApp } from './common/app';
@@ -218,5 +220,155 @@ describe('Operation discriminator', () => {
           expect(errors).to.have.lengthOf(expected.length);
           expect(errors).to.have.deep.members(expected);
         }));
+  });
+});
+
+describe('Operation discriminator with mapping', () => {
+  let app: AppWithServer;
+
+  before(async () => {
+    const doc = yaml.load(
+      fs.readFileSync(path.join('test', 'resources', 'discriminator.yaml'), 'utf8'),
+    ) as any;
+    doc.components.schemas.Operation.discriminator.mapping = {
+      create_screen: '#/components/schemas/CreateScreenOperation',
+      update_screen: '#/components/schemas/UpdateScreenOperation',
+      create_question: '#/components/schemas/CreateQuestionOperation',
+      update_question: '#/components/schemas/UpdateQuestionOperation',
+    };
+    app = await createApp(
+      { apiSpec: doc, validateRequests: { discriminator: true, allErrors: true } },
+      3002,
+      (app) => {
+        app.post(`${app.basePath}/operations`, (req, res) => {
+          res.status(204).send();
+        });
+      },
+    );
+  });
+
+  after(() => {
+    app?.server.close();
+  });
+
+  it('should validate nested discriminator schemas that define a mapping', async () => {
+    const res = await postOps(app, {
+      type: 'create_screen',
+      data: {
+        key: 'test_screen',
+        titleTranslationKey: 'screen.test.title',
+        type: 'normal',
+        step: 'step1',
+      },
+    });
+    expect(res.status).to.equal(204);
+  });
+
+  it('should still reject invalid discriminator values when mapping is present', async () =>
+    request(app)
+      .post(`${app.basePath}/operations`)
+      .set('content-type', 'application/json')
+      .send({
+        operations: [
+          {
+            type: 'invalid_operation',
+            data: {
+              key: 'test',
+              titleTranslationKey: 'test',
+              type: 'normal',
+              step: 'step1',
+            },
+          },
+        ],
+      })
+      .expect(400)
+      .then((r) => {
+        expect(r.body.errors).to.have.lengthOf(1);
+        expect(r.body.errors[0].errorCode).to.equal(
+          'discriminator.openapi.validation',
+        );
+      }));
+
+  it('should preserve top-level body discriminator mapping when discriminator option is enabled', async () => {
+    const topLevelDoc = {
+      openapi: '3.0.0',
+      info: { title: 'Top-level Discriminator Mapping API', version: '1.0.0' },
+      servers: [{ url: '/v1' }],
+      paths: {
+        '/mapped-pets': {
+          post: {
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/Pet' },
+                },
+              },
+            },
+            responses: { '204': { description: 'No Content' } },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          Pet: {
+            oneOf: [
+              { $ref: '#/components/schemas/DogSchema' },
+              { $ref: '#/components/schemas/CatSchema' },
+            ],
+            discriminator: {
+              propertyName: 'petType',
+              mapping: {
+                dog: '#/components/schemas/DogSchema',
+                cat: '#/components/schemas/CatSchema',
+              },
+            },
+          },
+          DogSchema: {
+            type: 'object',
+            required: ['petType', 'bark'],
+            properties: {
+              petType: { type: 'string', enum: ['dog'] },
+              bark: { type: 'boolean' },
+            },
+          },
+          CatSchema: {
+            type: 'object',
+            required: ['petType', 'meow'],
+            properties: {
+              petType: { type: 'string', enum: ['cat'] },
+              meow: { type: 'boolean' },
+            },
+          },
+        },
+      },
+    };
+    const topLevelApp = await createApp(
+      {
+        apiSpec: topLevelDoc as any,
+        validateRequests: { discriminator: true, allErrors: true },
+      },
+      3003,
+      (a) => {
+        a.post(`${a.basePath}/mapped-pets`, (_req, res) => {
+          res.status(204).send();
+        });
+      },
+    );
+    try {
+      await request(topLevelApp)
+        .post(`${topLevelApp.basePath}/mapped-pets`)
+        .set('content-type', 'application/json')
+        .send({ petType: 'dog', bark: true })
+        .expect(204);
+
+      await request(topLevelApp)
+        .post(`${topLevelApp.basePath}/mapped-pets`)
+        .set('content-type', 'application/json')
+        .send({ petType: 'bird' })
+        .expect(400);
+    } finally {
+      topLevelApp.server.close();
+    }
   });
 });
