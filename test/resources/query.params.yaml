@@ -100,6 +100,30 @@ paths:
       responses:
         '200':
           description: success
+  /no_explode/delimiters:
+    get:
+      parameters:
+        - name: spaces
+          in: query
+          required: false
+          style: spaceDelimited
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: pipes
+          in: query
+          required: false
+          style: pipeDelimited
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: success
   /no_explode/required:
     get:
       parameters:

@@ -8,6 +8,7 @@ import {
   ValidationSchema,
 } from '../../framework/types';
 import * as url from 'url';
+import { unescape as decodeQueryComponent } from 'querystring';
 import { dereferenceParameter, normalizeParameter } from './util';
 import * as mediaTypeParser from 'media-typer';
 import * as contentTypeParser from 'content-type';
@@ -66,6 +67,11 @@ export class RequestParameterMutator {
     const { parameters } = (<OpenApiRequestMetadata>req.openapi).schema;
     const rawQueryString = url.parse(req.originalUrl).query;
     const rawQuery = this.parseQueryStringUndecoded(rawQueryString);
+    // Raw values only differ from the decoded ones once split when they
+    // contain an encoded comma, so most requests never build this lookup.
+    const rawArrayValues = /%2c/i.test(rawQueryString ?? '')
+      ? this.parseRawQueryValues(rawQueryString)
+      : undefined;
 
     req.query = this.handleBracketNotationQueryFields(req.query);
 
@@ -131,7 +137,7 @@ export class RequestParameterMutator {
           parameter.in,
           name,
           delimiter,
-          rawQueryString,
+          parameter.in === 'query' ? rawArrayValues?.get(name) : undefined,
         );
       } else if (type === 'array' && explode) {
         this.explodeJsonArrayAndMutateRequest(req, parameter.in, name);
@@ -284,7 +290,7 @@ export class RequestParameterMutator {
    * @param $in
    * @param name
    * @param delimiter
-   * @param rawQueryString
+   * @param rawValue the undecoded query value, if it contains an encoded comma
    * @private
    */
   private parseJsonArrayAndMutateRequest(
@@ -292,7 +298,7 @@ export class RequestParameterMutator {
     $in: string,
     name: string,
     delimiter: string,
-    rawQueryString: string | null,
+    rawValue?: string,
   ): void {
     /**
      * array deserialization for query and params
@@ -301,32 +307,31 @@ export class RequestParameterMutator {
      * filter=foo%20bar%20baz
      */
     const field = REQUEST_FIELDS[$in];
-    const rawValues =
-      $in === 'query' ? this.getRawQueryValues(rawQueryString, name) : [];
-
-    let i = 0;
     if (req[field]?.[name]) {
       if (Array.isArray(req[field][name])) return;
-      const value = req[field][name].split(delimiter);
-      const rawValue = rawValues[i++];
-      if (rawValue?.includes(delimiter)) {
-        // TODO add && !allowReserved to improve performance. When allowReserved is true, commas are common and we do not need to do this extra work
-        // Currently, rawValue is only populated for query params
-        // if the raw value contains a delimiter, decode manually
-        // parse the decode value and update req[field][name]
-        const manuallyDecodedValues = rawValue.split(delimiter).map((v) => {
-          const normalized = v.replace(/\+/g, ' ');
-          try {
-            return decodeURIComponent(normalized);
-          } catch {
-            return normalized;
-          }
-        });
-        req[field][name] = manuallyDecodedValues;
-      } else {
-        req[field][name] = value;
-      }
+      const value: string = req[field][name];
+      req[field][name] =
+        (delimiter === ',' && this.splitRawValue(rawValue, value)) ||
+        value.split(delimiter);
     }
+  }
+
+  /**
+   * Splits a raw query value on its literal commas, then decodes each item, so
+   * that %2C stays part of an item. Spaces and pipes have to be encoded in a
+   * URL, so those delimiters are split after decoding instead.
+   */
+  private splitRawValue(
+    rawValue: string | undefined,
+    value: string,
+  ): string[] | undefined {
+    if (rawValue === undefined) return;
+    const items = rawValue
+      .split(',')
+      .map((item) => decodeQueryComponent(item.replace(/\+/g, ' ')));
+    // Keep the value from the app's query parser if it decoded it differently,
+    // e.g. qs leaves the whole value encoded when one escape is malformed.
+    return items.join(',') === value ? items : undefined;
   }
 
   // TODO is this method still necessary with the new qs processing introduced in the express-5 support
@@ -433,16 +438,17 @@ export class RequestParameterMutator {
     }, new Map<string, string[]>());
   }
 
-  private getRawQueryValues(qs: string | null, name: string): string[] {
-    if (!qs) return [];
-    const q = qs.startsWith('?') ? qs.slice(1) : qs;
-    const values: string[] = [];
-    for (const part of q.split('&')) {
+  /**
+   * Maps each decoded parameter name to its undecoded value. Repeated names
+   * keep the first value, as Express already turns those into an array.
+   */
+  private parseRawQueryValues(qs: string): Map<string, string> {
+    const values = new Map<string, string>();
+    for (const part of qs.split('&')) {
       const eq = part.indexOf('=');
-      const key = eq === -1 ? part : part.slice(0, eq);
-      if (key === name) {
-        values.push(eq === -1 ? undefined : part.slice(eq + 1));
-      }
+      if (eq === -1) continue;
+      const name = decodeQueryComponent(part.slice(0, eq).replace(/\+/g, ' '));
+      if (!values.has(name)) values.set(name, part.slice(eq + 1));
     }
     return values;
   }

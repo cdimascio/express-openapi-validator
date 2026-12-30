@@ -35,6 +35,9 @@ describe(packageJson.name, () => {
           .get(`/no_explode`, (req, res) => {
             res.json({ query: req.query });
           })
+          .get(`/no_explode/delimiters`, (req, res) => {
+            res.json({ query: req.query });
+          })
           .get(`/no_explode/required`, (req, res) => {
             res.json({ query: req.query });
           })
@@ -235,4 +238,54 @@ describe(packageJson.name, () => {
       .then((r) => {
         expect(r.body.query.tags).to.deep.equal(['a b', 'c,d']);
       }));
+
+  it('should not split on a percent-encoded comma when there is no literal comma', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a%2cb`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b']);
+      }));
+
+  it('should preserve percent-encoded commas when the parameter name is encoded', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?%74ags=a%2Cb,c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b', 'c']);
+      }));
+
+  for (const queryParser of ['simple', 'extended']) {
+    it(`should keep the ${queryParser} query parser result for malformed percent escapes`, async () => {
+      const original = app.get('query parser');
+      app.set('query parser', queryParser);
+      try {
+        const r = await request(app)
+          .get(`${app.basePath}/no_explode?tags=a%2Cb%20c%ZZ,caf%C3%A9`)
+          .expect(200);
+        // qs leaves the whole value encoded, querystring decodes what it can
+        expect(r.body.query.tags).to.deep.equal(
+          queryParser === 'extended'
+            ? ['a%2Cb%20c%ZZ', 'caf%C3%A9']
+            : ['a,b c%ZZ', 'café'],
+        );
+      } finally {
+        app.set('query parser', original);
+      }
+    });
+  }
+
+  for (const [name, query, expected] of [
+    ['spaceDelimited %20', 'spaces=a%20b%2Cc%20d', ['a', 'b,c', 'd']],
+    ['pipeDelimited |', 'pipes=a|b%2Cc|d', ['a', 'b,c', 'd']],
+    ['pipeDelimited %7C', 'pipes=a%7Cb%2Cc%7Cd', ['a', 'b,c', 'd']],
+  ] as [string, string, string[]][]) {
+    it(`should split ${name} explode: false array query params`, async () =>
+      request(app)
+        .get(`${app.basePath}/no_explode/delimiters?${query}`)
+        .expect(200)
+        .then((r) => {
+          expect(r.body.query[query.split('=')[0]]).to.deep.equal(expected);
+        }));
+  }
 });
