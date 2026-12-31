@@ -3,12 +3,114 @@ import N from 'ajv/dist/compile/names';
 import { CodeKeywordDefinition, DataValidateFunction, DataValidationCxt } from 'ajv/dist/types';
 import ajvType from 'ajv/dist/vocabularies/jtd/type';
 import addFormats from 'ajv-formats';
+import * as cloneDeep from 'lodash.clonedeep';
 import { formats } from './formats';
 import { AjvInstance, OpenAPIV3, Options, SerDes } from '../types';
 import * as traverse from 'json-schema-traverse';
 import { factoryAjv } from './factory';
 
 type Document = OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
+
+// Cached per-document clones stripped of OpenAPI `discriminator.mapping` for
+// request Ajv instances when `discriminator: true` is enabled. Kept separate
+// from the caller's apiDoc so top-level dispatch and `req.openapi.schema` retain
+// the original mapping without mutating shared discriminator objects.
+const strippedRequestDocs = new WeakMap<Document, Document>();
+const ajvRequestDocs = new WeakMap<AjvInstance, Document>();
+
+function stripDiscriminatorMappingInPlace(root: unknown): void {
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const disc = obj.discriminator;
+    if (
+      disc &&
+      typeof disc === 'object' &&
+      !Array.isArray(disc) &&
+      typeof (disc as Record<string, unknown>).propertyName === 'string' &&
+      'mapping' in disc
+    ) {
+      const copy = { ...(disc as Record<string, unknown>) };
+      delete copy.mapping;
+      obj.discriminator = copy;
+    }
+    for (const value of Object.values(obj)) walk(value);
+  };
+  walk(root);
+}
+
+function getAjvRequestDoc(openApiSpec: Document): Document {
+  let doc = strippedRequestDocs.get(openApiSpec);
+  if (!doc) {
+    doc = cloneDeep(openApiSpec);
+    stripDiscriminatorMappingInPlace(doc);
+    strippedRequestDocs.set(openApiSpec, doc);
+  }
+  return doc;
+}
+
+function cloneWithoutDiscriminatorMapping<T>(
+  value: T,
+  skip?: Set<object>,
+  memo = new Map<object, unknown>(),
+): T {
+  if (!value || typeof value !== 'object') return value;
+  if (skip?.has(value)) return value;
+  if (memo.has(value)) return memo.get(value) as T;
+
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = new Array(value.length);
+    memo.set(value, out);
+    for (let i = 0; i < value.length; i++) {
+      const next = cloneWithoutDiscriminatorMapping(value[i], skip, memo);
+      if (next !== value[i]) changed = true;
+      out[i] = next;
+    }
+    if (!changed) {
+      memo.set(value, value);
+      return value;
+    }
+    return out as unknown as T;
+  }
+
+  const obj = value as Record<string, unknown>;
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  memo.set(value, out);
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (
+      key === 'discriminator' &&
+      val &&
+      typeof val === 'object' &&
+      !Array.isArray(val) &&
+      typeof (val as Record<string, unknown>).propertyName === 'string' &&
+      'mapping' in val
+    ) {
+      const copy = { ...(val as Record<string, unknown>) };
+      delete copy.mapping;
+      out[key] = copy;
+      changed = true;
+    } else {
+      const next = cloneWithoutDiscriminatorMapping(val, skip, memo);
+      if (next !== val) changed = true;
+      out[key] = next;
+    }
+  }
+  if (!changed) {
+    memo.set(value, value);
+    return value;
+  }
+  return out as T;
+}
 
 // Only operations with a second parameter check, or a keyword that Ajv checks
 // after a transformation, need to hold back transformed values. Keep the
@@ -116,21 +218,28 @@ export class PendingConversions {
 }
 
 export function compileWrapper(ajv: AjvInstance, schema: object, doc: Document) {
+  const effectiveDoc = ajvRequestDocs.get(ajv) ?? doc;
+  const skip = new Set<object>();
+  if (doc.paths) skip.add(doc.paths);
+  if (doc.components) skip.add(doc.components);
+  const target = ajvRequestDocs.has(ajv)
+    ? cloneWithoutDiscriminatorMapping(schema, skip)
+    : schema;
   // Fragments resolve from the anonymous wrapper. Expose the transformed
   // document to pointer lookup without re-indexing every path and resource
   // for each operation. createValidationAjv has already indexed them once.
-  exposeDocument(schema, doc);
+  exposeDocument(target, effectiveDoc);
   const root = ajv.schemas[''];
   if (root?.localRefs) {
-    Object.defineProperties(schema, {
+    Object.defineProperties(target, {
       anchors: { value: root.localRefs },
       $defs: { value: root.schema['$defs'] },
     });
   }
   try {
-    return ajv.compile(schema);
+    return ajv.compile(target);
   } finally {
-    ajv.removeSchema(schema);
+    ajv.removeSchema(target);
   }
 }
 
@@ -191,10 +300,18 @@ export function createRequestAjv(
   openApiSpec: Document,
   options: Options = {},
 ): AjvInstance {
-  const ajv = createAjv(openApiSpec, options);
+  const stripMapping = Boolean(options.discriminator);
+  const spec = stripMapping ? getAjvRequestDoc(openApiSpec) : openApiSpec;
+  const ajv = createAjv(spec, options);
+  if (stripMapping) {
+    ajvRequestDocs.set(ajv, spec);
+    const origCompile = ajv.compile.bind(ajv);
+    ajv.compile = ((schema: any, _meta?: boolean) =>
+      origCompile(cloneWithoutDiscriminatorMapping(schema), _meta)) as typeof ajv.compile;
+  }
   // Preprocessing and multipart lookup also inspect non-schema objects.
   // Only expose schema components for compilation in these consumers.
-  const schemas = openApiSpec.components?.schemas ?? {};
+  const schemas = spec.components?.schemas ?? {};
   for (const [id, schema] of Object.entries(schemas)) {
     ajv.addSchema(schema, `#/components/schemas/${id}`);
   }
@@ -206,7 +323,13 @@ export function createValidationAjv(
   options: Options,
   direction: 'request' | 'response' | 'constraints',
 ): AjvInstance {
-  const ajv = createAjv(openApiSpec, options, direction);
+  const stripMapping =
+    direction !== 'response' && Boolean(options.discriminator);
+  const spec = stripMapping ? getAjvRequestDoc(openApiSpec) : openApiSpec;
+  const ajv = createAjv(spec, options, direction);
+  if (stripMapping) {
+    ajvRequestDocs.set(ajv, spec);
+  }
   // Component pointers are fragments of the transformed document. Registering
   // each as a separate root makes nested references relative to the component.
   if (ajv.opts.schemaId === 'id') {
@@ -214,10 +337,10 @@ export function createValidationAjv(
     // is not a URI, and examples and extensions can contain arbitrary $id data.
     ajv.opts.schemaId = '$id';
     const root = {};
-    exposeDocument(root, openApiSpec);
+    exposeDocument(root, spec);
     ajv.addSchema(root, '');
   } else {
-    indexDocument(ajv, openApiSpec);
+    indexDocument(ajv, spec);
   }
 
   return ajv;

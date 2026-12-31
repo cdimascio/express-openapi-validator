@@ -371,4 +371,148 @@ describe('Operation discriminator with mapping', () => {
       topLevelApp.server.close();
     }
   });
+
+  const makeSharedDiscriminatorDoc = () => {
+    const sharedDiscriminator = {
+      propertyName: 'kind',
+      mapping: {
+        dog: '#/components/schemas/Dog',
+        cat: '#/components/schemas/Cat',
+      },
+    };
+    return {
+      openapi: '3.0.0',
+      info: { title: 'Shared Discriminator API', version: '1.0.0' },
+      servers: [{ url: '/v1' }],
+      paths: {
+        '/pets-a': {
+          post: {
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/PetA' },
+                },
+              },
+            },
+            responses: { '200': { description: 'OK' } },
+          },
+        },
+        '/pets-b': {
+          post: {
+            requestBody: {
+              required: true,
+              content: {
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/PetB' },
+                },
+              },
+            },
+            responses: { '200': { description: 'OK' } },
+          },
+        },
+      },
+      components: {
+        schemas: {
+          PetA: {
+            oneOf: [
+              { $ref: '#/components/schemas/Dog' },
+              { $ref: '#/components/schemas/Cat' },
+            ],
+            discriminator: sharedDiscriminator,
+          },
+          PetB: {
+            oneOf: [
+              { $ref: '#/components/schemas/Dog' },
+              { $ref: '#/components/schemas/Cat' },
+            ],
+            discriminator: sharedDiscriminator,
+          },
+          Dog: {
+            type: 'object',
+            required: ['kind', 'bark'],
+            properties: {
+              kind: { type: 'string', enum: ['dog'] },
+              bark: { type: 'boolean' },
+            },
+          },
+          Cat: {
+            type: 'object',
+            required: ['kind', 'meow'],
+            properties: {
+              kind: { type: 'string', enum: ['cat'] },
+              meow: { type: 'boolean' },
+            },
+          },
+        },
+      },
+    };
+  };
+
+  for (const [label, validateRequests, port] of [
+    ['default settings', true, 3004],
+    ['discriminator: true', { discriminator: true, allErrors: true }, 3005],
+  ] as const) {
+    it(`should support a shared discriminator object across two schemas and keep req.openapi.schema mapping (${label})`, async () => {
+      const sharedApp = await createApp(
+        {
+          apiSpec: makeSharedDiscriminatorDoc() as any,
+          validateRequests: validateRequests as any,
+        },
+        port,
+        (a) => {
+          const handler = (req: any, res: any) => {
+            const schema = req.openapi?.schema?.requestBody?.content?.['application/json']?.schema;
+            res.status(200).json({ mapping: schema?.discriminator?.mapping });
+          };
+          a.post(`${a.basePath}/pets-a`, handler);
+          a.post(`${a.basePath}/pets-b`, handler);
+        },
+      );
+      try {
+        for (const route of ['/pets-a', '/pets-b']) {
+          const res = await request(sharedApp)
+            .post(`${sharedApp.basePath}${route}`)
+            .set('content-type', 'application/json')
+            .send({ kind: 'dog', bark: true })
+            .expect(200);
+          expect(res.body.mapping).to.deep.equal({
+            dog: '#/components/schemas/Dog',
+            cat: '#/components/schemas/Cat',
+          });
+        }
+      } finally {
+        sharedApp.server.close();
+      }
+    });
+  }
+
+  it('should preserve discriminator.mapping in req.openapi.schema when validateRequests is false', async () => {
+    const disabledApp = await createApp(
+      {
+        apiSpec: makeSharedDiscriminatorDoc() as any,
+        validateRequests: false,
+      },
+      3006,
+      (a) => {
+        a.post(`${a.basePath}/pets-a`, (req: any, res: any) => {
+          const schema = req.openapi?.schema?.requestBody?.content?.['application/json']?.schema;
+          res.status(200).json({ mapping: schema?.discriminator?.mapping });
+        });
+      },
+    );
+    try {
+      const res = await request(disabledApp)
+        .post(`${disabledApp.basePath}/pets-a`)
+        .set('content-type', 'application/json')
+        .send({ kind: 'dog', bark: true })
+        .expect(200);
+      expect(res.body.mapping).to.deep.equal({
+        dog: '#/components/schemas/Dog',
+        cat: '#/components/schemas/Cat',
+      });
+    } finally {
+      disabledApp.server.close();
+    }
+  });
 });

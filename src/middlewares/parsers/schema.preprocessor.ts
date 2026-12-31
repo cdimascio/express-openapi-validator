@@ -49,10 +49,6 @@ export class SchemaPreprocessor {
   private defaults?: AjvInstance;
   private hasDeserializers = false;
   private readonly resolved = new Map<string, unknown>();
-  private readonly discriminatorMappings = new Map<
-    Schema,
-    OpenAPIV3.DiscriminatorObject['mapping']
-  >();
 
   constructor(
     private readonly apiDoc: Document,
@@ -100,20 +96,6 @@ export class SchemaPreprocessor {
       // without one, even when false. Leave other constraints intact.
       if (!this.is31 && schema.type === undefined && 'nullable' in schema)
         delete schema.nullable;
-      // Ajv's discriminator keyword does not support OpenAPI's `mapping` field
-      // and throws during compilation when `discriminator: true` is enabled.
-      // Retain any mapping for top-level body dispatch before stripping it.
-      if (
-        schema.discriminator &&
-        typeof schema.discriminator === 'object' &&
-        typeof schema.discriminator.propertyName === 'string' &&
-        'mapping' in schema.discriminator
-      ) {
-        if (direction === 'readOnly') {
-          this.discriminatorMappings.set(schema, schema.discriminator.mapping);
-        }
-        delete schema.discriminator.mapping;
-      }
     }
     for (const schema of index.transforms) this.handleSerDes(schema);
     projectRequired(index, direction);
@@ -227,8 +209,7 @@ export class SchemaPreprocessor {
       if (!branch || typeof branch !== 'object' || !('$ref' in branch))
         continue;
       const ref = branch.$ref.split('/components/schemas/')[1];
-      const mapping =
-        discriminator.mapping ?? this.discriminatorMappings.get(target) ?? {};
+      const mapping = discriminator.mapping ?? {};
       const keys = Object.keys(mapping).filter(
         (key) => mapping[key] === branch.$ref,
       );
