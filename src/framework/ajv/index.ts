@@ -1,6 +1,12 @@
-import { _, not } from 'ajv/dist/compile/codegen';
+import { _, getProperty, Name, not } from 'ajv/dist/compile/codegen';
+import { resolveRef, SchemaEnv } from 'ajv/dist/compile';
+import type { KeywordCxt } from 'ajv/dist/compile/validate';
 import N from 'ajv/dist/compile/names';
-import { CodeKeywordDefinition, DataValidateFunction, DataValidationCxt } from 'ajv/dist/types';
+import MissingRefError from 'ajv/dist/compile/ref_error';
+import { schemaHasRulesButRef } from 'ajv/dist/compile/util';
+import { AnySchemaObject, CodeKeywordDefinition, DataValidateFunction, DataValidationCxt } from 'ajv/dist/types';
+import { DiscrError } from 'ajv/dist/vocabularies/discriminator/types';
+import { localTarget } from '../../middlewares/parsers/schema.traverser';
 import ajvType from 'ajv/dist/vocabularies/jtd/type';
 import addFormats from 'ajv-formats';
 import { formats } from './formats';
@@ -284,7 +290,12 @@ function createAjv(
     // Anonymous operation wrappers must never replace the local reference root.
     addUsedSchema: false,
     formats
-  })
+  });
+
+  if (ajv.opts.discriminator) {
+    ajv.removeKeyword('discriminator');
+    ajv.addKeyword(createOpenApiDiscriminatorKeyword(openApiSpec));
+  }
 
   // Formats will overwrite existing validation,
   // so set in order of least->most important.
@@ -462,4 +473,204 @@ function createAjv(
   }
 
   return ajv;
+}
+
+function createOpenApiDiscriminatorKeyword(
+  openApiSpec: Document,
+): CodeKeywordDefinition {
+  return {
+    keyword: 'discriminator',
+    type: 'object',
+    schemaType: 'object',
+    error: {
+      message: ({ params: { discrError, tagName } }) =>
+        discrError === DiscrError.Tag
+          ? `tag "${tagName}" must be string`
+          : `value of tag "${tagName}" must be in oneOf`,
+      params: ({ params: { discrError, tag, tagName } }) =>
+        _`{error: ${discrError}, tag: ${tagName}, tagValue: ${tag}}`,
+    },
+    code(cxt: KeywordCxt) {
+      const { gen, data, schema, parentSchema, it } = cxt;
+      if (!it.opts.discriminator) {
+        throw new Error('discriminator: requires discriminator option');
+      }
+      const tagName = schema?.propertyName;
+      if (typeof tagName !== 'string' || !tagName) {
+        throw new Error('discriminator: requires propertyName');
+      }
+      const unionKeyword: 'oneOf' | 'anyOf' | null = Array.isArray(
+        parentSchema.oneOf,
+      )
+        ? 'oneOf'
+        : Array.isArray(parentSchema.anyOf)
+          ? 'anyOf'
+          : null;
+      // Base schemas referenced via allOf may declare discriminator without oneOf/anyOf.
+      if (!unionKeyword) return;
+      const variants: AnySchemaObject[] = parentSchema[unionKeyword];
+
+      const mapping = getMapping();
+      if (!Object.keys(mapping).length) return;
+
+      const valid = gen.let('valid', false);
+      const tag = gen.const('tag', _`${data}${getProperty(tagName)}`);
+      gen.if(
+        _`typeof ${tag} == "string"`,
+        () => validateMapping(),
+        () => cxt.error(false, { discrError: DiscrError.Tag, tag, tagName }),
+      );
+      cxt.ok(valid);
+
+      function validateMapping(): void {
+        gen.if(false);
+        for (const tagValue of Object.keys(mapping)) {
+          gen.elseIf(_`${tag} === ${tagValue}`);
+          gen.assign(valid, applyTagSchema(mapping[tagValue]));
+        }
+        gen.else();
+        cxt.error(false, { discrError: DiscrError.Mapping, tag, tagName });
+        gen.endIf();
+      }
+
+      function applyTagSchema(schemaProp: number): Name {
+        const _valid = gen.name('valid');
+        const schCxt = cxt.subschema(
+          { keyword: unionKeyword, schemaProp },
+          _valid,
+        );
+        cxt.mergeEvaluated(schCxt, Name);
+        return _valid;
+      }
+
+      function resolveNode(node: any): any {
+        if (!node || typeof node !== 'object' || typeof node.$ref !== 'string')
+          return node;
+        const ref = node.$ref;
+        const hasSiblings = schemaHasRulesButRef(node, it.self.RULES);
+        const local = localTarget<any>(openApiSpec, ref);
+        if (local && !hasSiblings) return local;
+        if (!hasSiblings) {
+          const resolved = resolveRef.call(
+            it.self,
+            it.schemaEnv.root,
+            it.baseId,
+            ref,
+          );
+          const target =
+            resolved instanceof SchemaEnv ? resolved.schema : resolved;
+          if (target === undefined) {
+            throw new MissingRefError(it.opts.uriResolver, it.baseId, ref);
+          }
+          return target;
+        }
+        return local ?? node;
+      }
+
+      function extractPropertyTags(
+        node: any,
+        visited = new Set<object>(),
+      ): string[] {
+        const resolved = resolveNode(node);
+        if (!resolved || typeof resolved !== 'object' || visited.has(resolved))
+          return [];
+        visited.add(resolved);
+        const found: string[] = [];
+        const propSch = resolved.properties?.[tagName];
+        if (propSch && typeof propSch === 'object') {
+          const resolvedProp = resolveNode(propSch);
+          if (typeof resolvedProp?.const === 'string') {
+            found.push(resolvedProp.const);
+          } else if (Array.isArray(resolvedProp?.enum)) {
+            for (const v of resolvedProp.enum) {
+              if (typeof v === 'string') found.push(v);
+            }
+          }
+        }
+        if (Array.isArray(resolved.allOf)) {
+          for (const sub of resolved.allOf) {
+            for (const v of extractPropertyTags(sub, visited)) {
+              if (!found.includes(v)) found.push(v);
+            }
+          }
+        }
+        return found;
+      }
+
+      function collectBranchTags(
+        branch: any,
+        discMapping: Record<string, string> | undefined,
+        visited = new Set<object>(),
+      ): string[] {
+        if (!branch || typeof branch !== 'object') return [];
+        const ref: string | undefined =
+          typeof branch.$ref === 'string' ? branch.$ref : undefined;
+        const refName = ref
+          ? (ref.split('/components/schemas/')[1] ?? ref.split('/').pop())
+          : undefined;
+
+        if (discMapping && typeof discMapping === 'object' && ref) {
+          const explicit = Object.keys(discMapping).filter(
+            (k) =>
+              discMapping[k] === ref || (refName && discMapping[k] === refName),
+          );
+          if (explicit.length > 0) return explicit;
+        }
+
+        const resolved = resolveNode(branch);
+        if (resolved && typeof resolved === 'object' && !visited.has(resolved)) {
+          const nextVisited = new Set(visited);
+          nextVisited.add(resolved);
+
+          const subVariants = Array.isArray(resolved.oneOf)
+            ? resolved.oneOf
+            : Array.isArray(resolved.anyOf)
+              ? resolved.anyOf
+              : null;
+          if (
+            subVariants &&
+            resolved.discriminator?.propertyName === tagName
+          ) {
+            const subTags: string[] = [];
+            for (const subBranch of subVariants) {
+              for (const t of collectBranchTags(
+                subBranch,
+                resolved.discriminator.mapping,
+                nextVisited,
+              )) {
+                if (!subTags.includes(t)) subTags.push(t);
+              }
+            }
+            if (subTags.length > 0) return subTags;
+          }
+
+          const propTags = extractPropertyTags(resolved);
+          if (propTags.length > 0) return propTags;
+        }
+
+        return refName ? [refName] : [];
+      }
+
+      function getMapping(): Record<string, number> {
+        const oneOfMapping: Record<string, number> = Object.create(null);
+        for (let i = 0; i < variants.length; i++) {
+          const tags = collectBranchTags(variants[i], schema.mapping);
+          if (!tags.length) {
+            throw new Error(
+              `discriminator: oneOf subschemas (or referenced schemas) must have "properties/${tagName}"`,
+            );
+          }
+          for (const tagValue of tags) {
+            if (tagValue in oneOfMapping && oneOfMapping[tagValue] !== i) {
+              throw new Error(
+                `discriminator: "${tagName}" values must be unique strings`,
+              );
+            }
+            oneOfMapping[tagValue] = i;
+          }
+        }
+        return oneOfMapping;
+      }
+    },
+  };
 }
