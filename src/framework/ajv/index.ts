@@ -394,6 +394,45 @@ function createAjv(
   } else {
     // response
     if (options.serDesMap) {
+      // For 3.1 string type arrays, compile the wire check inline. Strings
+      // and nulls need neither a callback nor a write to the parent.
+      ajv.addKeyword({
+        keyword: 'x-eov-res-string',
+        before: 'x-eov-type',
+        modifying: true,
+        error: { message: 'format is invalid' },
+        code(cxt) {
+          const { gen, data, parentSchema, it } = cxt;
+          const codec = gen.scopeValue('obj', {
+            ref: options.serDesMap[parentSchema.format],
+          });
+          // Preserve native coercion for primitives and singleton arrays.
+          const input = it.opts.coerceTypes
+            ? _`typeof ${data} === "object" && ${data} !== null`
+            : _`typeof ${data} !== "string" && ${data} !== null`;
+          const serialize = it.opts.coerceTypes === 'array'
+            ? _`${input} && !(Array.isArray(${data}) && ${data}.length === 1)`
+            : input;
+          gen.if(serialize, () => {
+            const value = gen.let('serialized');
+            gen.try(
+              () => gen.assign(value, _`${codec}.serialize(${data})`),
+              () => gen.assign(value, _`undefined`),
+            );
+            gen.if(
+              _`typeof ${value} === "string"`,
+              () => {
+                gen.assign(data, value);
+                gen.assign(_`${it.parentData}[${it.parentDataProperty}]`, value);
+              },
+              () => cxt.error(),
+            );
+          });
+          const valid = gen.name('valid');
+          cxt.subschema({ keyword: cxt.keyword }, valid);
+          cxt.ok(valid);
+        },
+      });
       ajv.addKeyword({
         keyword: 'x-eov-res-serdes',
         modifying: true,

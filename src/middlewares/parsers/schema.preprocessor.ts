@@ -97,7 +97,8 @@ export class SchemaPreprocessor {
       if (!this.is31 && schema.type === undefined && 'nullable' in schema)
         delete schema.nullable;
     }
-    for (const schema of index.transforms) this.handleSerDes(schema);
+    for (const schema of index.transforms)
+      this.handleSerDes(schema, index, direction === 'writeOnly');
     projectRequired(index, direction);
   }
 
@@ -287,10 +288,44 @@ export class SchemaPreprocessor {
 
   // Keep the wire type check after response serialization and before request
   // deserialization. The matching Ajv keywords live in framework/ajv.
-  private handleSerDes(schema: Schema) {
-    if (schema.type !== 'string' || !schema.format) return;
+  private handleSerDes(schema: Schema, index: SchemaIndex, response: boolean) {
+    if (!schema.format) return;
     const codecs = this.options.serDesMap?.[schema.format];
     if (!codecs) return;
+    const type = schema.type;
+    // Mixed unions do not have an unambiguous string codec.
+    if (
+      type !== 'string' &&
+      (!this.is31 ||
+        !Array.isArray(type) ||
+        !type.includes('string') ||
+        !type.every((t) => t === 'string' || t === 'null'))
+    )
+      return;
+
+    if (codecs.deserialize && (!response || type === 'string')) {
+      this.hasDeserializers = true;
+      schema['x-eov-req-serdes'] = codecs;
+    }
+    if (Array.isArray(type)) {
+      // Requests retain native type checks and coercion ahead of the post
+      // hook. Avoid new response writes where a failed branch could leak them.
+      if (
+        !response ||
+        !codecs.serialize ||
+        index.unresolvedAlternative ||
+        index.alternatives.has(schema)
+      )
+        return;
+      schema['x-eov-res-string'] = { type };
+      if ('nullable' in schema) {
+        schema['x-eov-res-string'].nullable = schema.nullable;
+        delete schema.nullable;
+      }
+      delete schema.type;
+      return;
+    }
+
     schema['x-eov-type'] = schema.type;
     // Ajv requires an explicit type for nullable, including nullable: false.
     if ('nullable' in schema)
@@ -298,10 +333,6 @@ export class SchemaPreprocessor {
         type: ['string', 'number', 'boolean', 'object', 'array'],
       });
     else delete schema.type;
-    if (codecs.deserialize) {
-      this.hasDeserializers = true;
-      schema['x-eov-req-serdes'] = codecs;
-    }
     if (codecs.serialize) schema['x-eov-res-serdes'] = codecs;
   }
 }
