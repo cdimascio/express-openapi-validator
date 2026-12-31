@@ -1,3 +1,12 @@
+## <small>5.9.4 (2026-12-31)</small>
+
+* ch ([251ff15](https://github.com/cdimascio/express-openapi-validator/commit/251ff15))
+* fix: preserve encoded commas in non-exploded query arrays (#1336) ([bce5292](https://github.com/cdimascio/express-openapi-validator/commit/bce5292)), closes [#1336](https://github.com/cdimascio/express-openapi-validator/issues/1336)
+* fix: serialize nested OpenAPI 3.1 nullable strings in responses (#1341) ([2522552](https://github.com/cdimascio/express-openapi-validator/commit/2522552)), closes [#1341](https://github.com/cdimascio/express-openapi-validator/issues/1341)
+## <small>5.9.4 (2026-12-31)</small>
+
+* ch ([c474ad9](https://github.com/cdimascio/express-openapi-validator/commit/c474ad9))
+* fix: preserve encoded commas in non-exploded query arrays (#1336) ([bce5292](https://github.com/cdimascio/express-openapi-validator/commit/bce5292)), closes [#1336](https://github.com/cdimascio/express-openapi-validator/issues/1336)
 ## <small>5.9.3 (2026-12-30)</small>
 
 * fix: classify content parameters once and keep decoded values ([3a270ea](https://github.com/cdimascio/express-openapi-validator/commit/3a270ea))

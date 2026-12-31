@@ -96,11 +96,7 @@ If you are not a project, you may ignore this section
 
 ### Generate Change Log
 
-Install the CLI once for your active Node.js version.
-
-```shell
-npm install -g conventional-changelog-cli
-```
+The script uses `npx` to fetch the pinned CLI version if needed.
 
 After updating the package version and before tagging the release, run the following once to prepend the release notes to `CHANGE_HISTORY.md`.
 
