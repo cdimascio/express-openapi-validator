@@ -1,5 +1,6 @@
+import { pathToRegexp } from 'path-to-regexp';
 import { OpenAPIV3, OpenApiRequest, OpenApiRequestMetadata } from './types';
-import { Spec, RouteMetadata } from './openapi.spec.loader';
+import { Spec, RouteMetadata, toExpressParams } from './openapi.spec.loader';
 
 // Installed copies must agree on the last match, even if their serials collide.
 // Keep it separate from public metadata that application hooks can copy.
@@ -24,6 +25,7 @@ export class OpenApiContext {
   // Serial numbers can repeat across separately installed copies of the library.
   public readonly requestMetadata = new WeakSet<OpenApiRequestMetadata>();
   private readonly basePaths: string[];
+  private readonly basePathMatchers: Array<(path: string) => boolean>;
   private readonly ignorePaths: RegExp | Function;
 
   constructor(
@@ -34,6 +36,16 @@ export class OpenApiContext {
   ) {
     this.apiDoc = spec.apiDoc;
     this.basePaths = spec.basePaths;
+    this.basePathMatchers = spec.basePaths.map((bp) => {
+      if (!bp.includes('{')) {
+        return (path: string) => path.startsWith(bp);
+      }
+      const { regexp } = pathToRegexp(
+        toExpressParams(bp.replace(/\/$/, '')),
+        { end: false },
+      );
+      return (path: string) => regexp.test(path);
+    });
     this.routes = spec.routes;
     this.ignorePaths = ignorePaths;
     this.ignoreUndocumented = ignoreUndocumented;
@@ -51,8 +63,8 @@ export class OpenApiContext {
   }
 
   public isManagedRoute(path: string): boolean {
-    for (const bp of this.basePaths) {
-      if (path.startsWith(bp) && !this.shouldIgnoreRoute(path)) {
+    for (const matches of this.basePathMatchers) {
+      if (matches(path) && !this.shouldIgnoreRoute(path)) {
         return true;
       }
     }

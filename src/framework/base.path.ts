@@ -33,7 +33,6 @@ export class BasePath {
       if (server.variables.hasOwnProperty(variable)) {
         const v = server.variables[variable];
         const enums = v.enum ?? [];
-        if (enums.length === 0 && v.default) enums.push(v.default);
 
         this.variables[variable] = {
           enum: enums,
@@ -61,6 +60,7 @@ export class BasePath {
     // ignore variables that are not part of path params
     const allParams = Object.entries(this.variables).reduce((acc, v) => {
       const [key, value] = v;
+      if (value.enum.length === 0) return acc;
       const params = value.enum.map(e => ({
         [key]: e,
       }));
@@ -68,10 +68,23 @@ export class BasePath {
       return acc;
     }, []);
 
-    const allParamCombos = cartesian(...allParams);
     // path-to-regexp v 8.x.x requires we escape the open and close parentheses `(`,`)` added a replace function to catch that use case.
-    const filteredExpressPath = this.expressPath.replace(/[(]/g, '\\\\(').replace(/[)]/g, '\\\\)');
+    let filteredExpressPath = this.expressPath.replace(/[(]/g, '\\\\(').replace(/[)]/g, '\\\\)');
+    // Keep variables without an enum as {name} templates so any value matches.
+    for (const [key, value] of Object.entries(this.variables)) {
+      if (value.enum.length === 0) {
+        filteredExpressPath = filteredExpressPath.replace(
+          new RegExp(`:"${key}"`, 'g'),
+          `\\{${key}\\}`,
+        );
+      }
+    }
     const toPath = compile(filteredExpressPath);
+    if (allParams.length === 0) {
+      this.allPaths = [toPath({})];
+      return this.allPaths;
+    }
+    const allParamCombos = cartesian(...allParams);
     const paths = new Set<string>();
     for (const combo of allParamCombos) {
       paths.add(toPath(combo));
