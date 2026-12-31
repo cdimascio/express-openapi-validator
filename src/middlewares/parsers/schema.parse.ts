@@ -1,9 +1,9 @@
 import { decodingSchema, Schema } from './schema.traverser';
 import { OpenAPIV3, ParametersSchema, BadRequest } from '../../framework/types';
 import {
-  allOfDefault,
   dereferenceParameter,
   normalizeParameter,
+  parameterDefault,
 } from './util';
 import Ajv from 'ajv';
 
@@ -107,9 +107,10 @@ function narrowedAnyOf(target, sibling) {
 
 // Ajv reads a default only from the immediate property schema. When there is
 // no explicit one, put the default found inside allOf on a copy, so shared
-// schemas stay untouched. Cookies are validated on a copy of req.cookies, so
-// a default there would satisfy `required` without reaching the handler. Path
-// parameters are always present, and deepObject has its own default logic.
+// schemas stay untouched. A required parameter must still be sent, and path
+// parameters are always required. Cookies are validated on a copy of
+// req.cookies, so a default there would not reach the handler. deepObject has
+// its own default logic.
 function inferDefault(
   apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
   parameter: OpenAPIV3.ParameterObject,
@@ -118,13 +119,15 @@ function inferDefault(
 ): object {
   if (
     validation['default'] !== undefined ||
+    parameter.required ||
     !['query', 'header'].includes(parameter.in) ||
     parameter.style === 'deepObject'
   ) {
     return validation;
   }
-  const inferred = allOfDefault(
+  const inferred = parameterDefault(
     apiDocs,
+    parameter,
     (parameter.schema ?? schema) as Schema,
   );
   return inferred === undefined

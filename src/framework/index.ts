@@ -1,9 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as cloneDeep from 'lodash.clonedeep';
 import * as $RefParser from './ref-parser';
 import { OpenAPISchemaValidator } from './openapi.schema.validator';
 import { BasePath } from './base.path';
 import { encodeInvalidRefs } from './encode.refs';
+import { recordParameterDefaults } from '../middlewares/parsers/util';
 import {
   OpenAPIFrameworkArgs,
   OpenAPIFrameworkInit,
@@ -82,27 +84,36 @@ export class OpenAPIFramework {
   ): Promise<OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1> {
     // Because of this issue ( https://github.com/APIDevTools/json-schema-ref-parser/issues/101#issuecomment-421755168 )
     // We need this workaround ( use '$RefParser.dereference' instead of '$RefParser.bundle' ) if asked by user
+    let source = filePath;
     if (typeof filePath === 'string') {
       const origCwd = process.cwd();
-      const absolutePath = path.resolve(origCwd, filePath);
-      if (fs.existsSync(absolutePath)) {
-        // Get document, or throw exception on error
-        const doc =
-          $refParser.mode === 'dereference'
-            ? $RefParser.dereference(absolutePath)
-            : $RefParser.bundle(absolutePath);
-        return doc as Promise<OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1>;
-      } else {
+      source = path.resolve(origCwd, filePath);
+      if (!fs.existsSync(source)) {
         throw new Error(
           `${this.loggingPrefix}spec could not be read at ${filePath}`,
         );
       }
     }
+    // Get document, or throw exception on error
     const doc =
       $refParser.mode === 'dereference'
-        ? $RefParser.dereference(filePath)
-        : $RefParser.bundle(filePath);
+        ? this.dereferenceSpec(source)
+        : $RefParser.bundle(source);
     return doc as Promise<OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1>;
+  }
+
+  private async dereferenceSpec(source: string | object) {
+    // Both parsers modify an object input, so bundle a copy first. Some specs
+    // only dereference (see the issue above), and those get no inferred default.
+    const bundled = await $RefParser
+      .bundle(typeof source === 'string' ? source : cloneDeep(source))
+      .catch(() => undefined);
+    const doc = await $RefParser.dereference(source);
+    recordParameterDefaults(
+      doc as OpenAPIV3.DocumentV3,
+      bundled as OpenAPIV3.DocumentV3,
+    );
+    return doc;
   }
 
   private sortApiDocTags(apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1): void {

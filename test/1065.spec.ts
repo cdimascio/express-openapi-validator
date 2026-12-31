@@ -637,7 +637,7 @@ describe('#1065 - parameter locations and OpenAPI 3.1 root $ref', () => {
     expect(parsed.query.properties.filter.default).to.equal('pending');
   });
 
-  it('should infer for query and header parameters only', () => {
+  it('should infer for optional query and header parameters only', () => {
     const schema = { allOf: [{ type: 'string' }, { default: 'pending' }] };
     const header = parse({ name: 'X-Status', in: 'header', schema });
     const required = parse({
@@ -654,7 +654,7 @@ describe('#1065 - parameter locations and OpenAPI 3.1 root $ref', () => {
       schema,
     });
     expect(header.headers.properties['x-status'].default).to.equal('pending');
-    expect(statusOf(required)).to.equal('pending');
+    expect(required.query.properties.status.default).to.be.undefined;
     expect(cookie.cookies.properties.status.default).to.be.undefined;
     expect(pathParam.params.properties.status.default).to.be.undefined;
   });
@@ -665,11 +665,18 @@ describe('#1065 - $ref siblings and useDefaults in requests', () => {
     Status: { type: 'string', enum: ['available', 'pending', 'sold'] },
     Wrapped: { allOf: [{ type: 'string' }, { default: 'available' }] },
     Count: { allOf: [{ type: 'integer' }, { default: 5 }] },
+    Only: { type: 'string', enum: ['pending'] },
+    Pending: { allOf: [{ type: 'string' }, { default: 'pending' }] },
   };
   const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
-  const client = (openapi: string, schema: object) => {
+  const client = (
+    openapi: string,
+    schema: object,
+    parameter: object = {},
+    mode: 'bundle' | 'dereference' = 'bundle',
+  ) => {
     const get = {
-      parameters: [{ name: 'q', in: 'query', schema }],
+      parameters: [{ name: 'q', in: 'query', schema, ...parameter }],
       responses: { 200: { description: 'OK' } },
     };
     const apiSpec = {
@@ -679,7 +686,7 @@ describe('#1065 - $ref siblings and useDefaults in requests', () => {
       paths: { '/items': { get } },
     } as unknown as OpenAPIV3.DocumentV3;
     const app = express();
-    app.use(middleware({ apiSpec }));
+    app.use(middleware({ apiSpec, $refParser: { mode } }));
     app.get('/items', (req, res) => {
       res.json(req.query);
     });
@@ -689,22 +696,70 @@ describe('#1065 - $ref siblings and useDefaults in requests', () => {
     return request(app);
   };
 
-  it('should keep an explicit 3.1 default next to a $ref to an allOf', async () => {
-    const api = client('3.1.0', { ...ref('Wrapped'), default: 'pending' });
-    await api.get('/items').expect(200, { q: 'pending' });
-    await api.get('/items?q=sold').expect(200, { q: 'sold' });
-  });
+  for (const mode of ['bundle', 'dereference'] as const) {
+    describe(`with $refParser mode ${mode}`, () => {
+      const send = (openapi: string, schema: object, parameter?: object) =>
+        client(openapi, schema, parameter, mode);
 
-  it('should ignore a 3.0 default next to a nested $ref', async () => {
-    const schema = { allOf: [{ ...ref('Status'), default: 'pending' }] };
-    await client('3.0.3', schema).get('/items').expect(200, {});
-    await client('3.1.0', schema).get('/items').expect(200, { q: 'pending' });
-  });
+      it('should keep an explicit 3.1 default next to a $ref to an allOf', async () => {
+        const api = send('3.1.0', { ...ref('Wrapped'), default: 'pending' });
+        await api.get('/items').expect(200, { q: 'pending' });
+        await api.get('/items?q=sold').expect(200, { q: 'sold' });
+      });
 
-  it('should apply a 3.0 default in a separate allOf member', async () => {
-    const schema = { allOf: [ref('Status'), { default: 'pending' }] };
-    await client('3.0.3', schema).get('/items').expect(200, { q: 'pending' });
-  });
+      it('should ignore a 3.0 default next to a nested $ref', async () => {
+        const schema = { allOf: [{ ...ref('Status'), default: 'pending' }] };
+        await send('3.0.3', schema).get('/items').expect(200, {});
+        await send('3.1.0', schema).get('/items').expect(200, { q: 'pending' });
+      });
+
+      it('should apply a 3.0 default in a separate allOf member', async () => {
+        const schema = { allOf: [ref('Status'), { default: 'pending' }] };
+        await send('3.0.3', schema).get('/items').expect(200, { q: 'pending' });
+      });
+
+      it('should ignore a 3.0 default next to a $ref that conflicts with its enum', async () => {
+        const schema = { allOf: [{ ...ref('Only'), default: 'stale' }] };
+        await send('3.0.3', schema).get('/items').expect(200, {});
+      });
+
+      it('should infer nothing when a 3.1 sibling allOf conflicts with the $ref target', async () => {
+        const schema = { ...ref('Pending'), allOf: [{ default: 'sold' }] };
+        await send('3.1.0', schema).get('/items').expect(200, {});
+      });
+
+      for (const openapi of ['3.0.3', '3.1.0']) {
+        for (const location of ['query', 'header']) {
+          it(`should reject a missing required ${location} parameter with an allOf default in ${openapi}`, async () => {
+            const parameter = { in: location, required: true };
+            await send(openapi, schemas.Count, parameter)
+              .get('/items')
+              .expect(400, /required/);
+          });
+        }
+      }
+
+      it('should validate an inferred default against 3.1 sibling constraints', async () => {
+        const api = send('3.1.0', { ...ref('Count'), minimum: 6 });
+        await api.get('/items').expect(400, /must be >= 6/);
+        await api.get('/items?q=7').expect(200, { q: 7 });
+        await send('3.1.0', { ...ref('Count'), minimum: 5 })
+          .get('/items')
+          .expect(200, { q: 5 });
+      });
+
+      it('should validate a default found only in a 3.1 sibling allOf', async () => {
+        const sibling = (value: string) => ({
+          ...ref('Status'),
+          allOf: [{ enum: ['available'] }, { default: value }],
+        });
+        await send('3.1.0', sibling('available'))
+          .get('/items')
+          .expect(200, { q: 'available' });
+        await send('3.1.0', sibling('sold')).get('/items').expect(400);
+      });
+    });
+  }
 
   for (const openapi of ['3.0.3', '3.1.0']) {
     it(`should apply no default when useDefaults is false in ${openapi}`, () => {
@@ -740,24 +795,4 @@ describe('#1065 - $ref siblings and useDefaults in requests', () => {
       }
     });
   }
-
-  it('should validate an inferred default against 3.1 sibling constraints', async () => {
-    const api = client('3.1.0', { ...ref('Count'), minimum: 6 });
-    await api.get('/items').expect(400, /must be >= 6/);
-    await api.get('/items?q=7').expect(200, { q: 7 });
-    await client('3.1.0', { ...ref('Count'), minimum: 5 })
-      .get('/items')
-      .expect(200, { q: 5 });
-  });
-
-  it('should validate a default found only in a 3.1 sibling allOf', async () => {
-    const sibling = (value: string) => ({
-      ...ref('Status'),
-      allOf: [{ enum: ['available'] }, { default: value }],
-    });
-    await client('3.1.0', sibling('available'))
-      .get('/items')
-      .expect(200, { q: 'available' });
-    await client('3.1.0', sibling('sold')).get('/items').expect(400);
-  });
 });
