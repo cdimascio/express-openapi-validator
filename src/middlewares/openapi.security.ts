@@ -76,8 +76,9 @@ export function security(
     // Express resets req.params between middleware layers. Restore the matched
     // (not yet validated) path parameters for security handlers without letting
     // changes to req.params mutate the metadata used by request validation.
-    if (Object.keys(openapi.pathParams).length > 0) {
-      req.params = { ...req.params, ...openapi.pathParams };
+    // Keep existing Express params, including merged or transformed values.
+    if (securityHandlers && Object.keys(openapi.pathParams).length > 0) {
+      req.params = { ...openapi.pathParams, ...req.params };
     }
 
     try {
