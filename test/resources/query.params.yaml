@@ -69,6 +69,22 @@ paths:
       responses:
         '200':
           description: success
+  /allow_reserved/array_no_explode:
+    get:
+      parameters:
+        - name: tags
+          in: query
+          required: false
+          style: form
+          explode: false
+          allowReserved: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: success
   /no_explode:
     get:
       parameters:
@@ -76,6 +92,30 @@ paths:
           in: query
           required: false
           style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: success
+  /no_explode/delimiters:
+    get:
+      parameters:
+        - name: spaces
+          in: query
+          required: false
+          style: spaceDelimited
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: pipes
+          in: query
+          required: false
+          style: pipeDelimited
           explode: false
           schema:
             type: array

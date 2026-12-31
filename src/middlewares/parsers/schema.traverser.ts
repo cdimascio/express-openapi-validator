@@ -1,3 +1,6 @@
+import Ajv from 'ajv';
+import { SchemaEnv } from 'ajv/dist/compile';
+import { resolveUrl } from 'ajv/dist/compile/resolve';
 import { OpenAPIV3 } from '../../framework/types';
 
 // A Schema Object may combine a type, a reference and multiple applicators.
@@ -11,6 +14,7 @@ export type Schema = Omit<
   $id?: string;
   $anchor?: string;
   $dynamicAnchor?: string;
+  $dynamicRef?: string;
   allOf?: Schema[];
   oneOf?: Schema[];
   anyOf?: Schema[];
@@ -23,6 +27,7 @@ export type Schema = Omit<
 export function localTarget<T = Schema>(
   root: object,
   ref: string,
+  withinResource = false,
 ): T | undefined {
   if (!ref.startsWith('#/')) return;
   let path: string;
@@ -33,11 +38,66 @@ export function localTarget<T = Schema>(
   }
   let node = root;
   for (const token of path.split('/')) {
+    // A pointer into another identified resource may need a different base.
+    if (withinResource && node !== root && typeof node?.['$id'] === 'string')
+      return;
     const part = token.replace(/~1/g, '/').replace(/~0/g, '~');
     if (!node || !Object.prototype.hasOwnProperty.call(node, part)) return;
     node = node[part];
   }
   return node as T;
+}
+
+// Reference siblings in 3.1 can change the wire shape. Only follow pointers
+// with annotations or resource declarations; leave other combinations to Ajv.
+const referenceMetadata = new Set([
+  '$ref',
+  '$id',
+  '$defs',
+  '$anchor',
+  '$dynamicAnchor',
+  '$comment',
+  'title',
+  'description',
+  'default',
+  'example',
+  'examples',
+  'deprecated',
+  'externalDocs',
+  'xml',
+  'readOnly',
+  'writeOnly',
+]);
+
+// Resolve only pointers whose resource is known, without compiling schemas.
+// Return the resource as well: properties and allOf members inherit its scope.
+export function scopedLocalSchema(
+  resource: object,
+  schema: Schema,
+  is31: boolean,
+): { schema: Schema; resource: object } | undefined {
+  let seen: Set<Schema>;
+  while (schema && typeof schema === 'object') {
+    if (is31 && schema.$id !== undefined) {
+      if (typeof schema.$id !== 'string' || !schema.$id) return;
+      resource = schema;
+    }
+    if (is31 && schema['$dynamicRef'] !== undefined) return;
+    if (schema.$ref === undefined) return { schema, resource };
+    if (typeof schema.$ref !== 'string') return;
+    // Ajv splits before decoding, so an encoded slash can change the target.
+    if (/%2f/i.test(schema.$ref)) return;
+    if (
+      is31 &&
+      Object.keys(schema).some((key) => !referenceMetadata.has(key))
+    ) {
+      return;
+    }
+    seen ??= new Set<Schema>();
+    if (seen.has(schema)) return;
+    seen.add(schema);
+    schema = localTarget(resource, schema.$ref, is31);
+  }
 }
 
 // OpenAPI 3.1 expresses multiple types as an array, so "array" can be one
@@ -218,4 +278,74 @@ export function decodingSchema(doc: object, schema: Schema): Schema {
       result.properties = { ...siblings.properties, ...node.properties };
   }
   return result;
+}
+
+const containerTypes = ['object', 'array', 'null'];
+
+// Whether only an object or array (or null) can match, so that a raw string
+// never does. Resolve once while compiling an operation, never per request.
+// root is the compiled validator that holds the schema. Look up the references
+// Ajv resolved there, so that both agree on the target within an $id resource.
+export function requiresContainer(
+  ajv: Ajv,
+  root: SchemaEnv,
+  schema: Schema,
+  is31: boolean,
+): boolean {
+  const { uriResolver } = ajv.opts;
+  // Shared schemas are visited once for each base URI, since it decides what
+  // their references mean. undefined marks a schema in progress.
+  const results = new Map<string, Map<Schema, boolean | undefined>>();
+  let unsafe = false;
+  const required = (node: Schema, baseId: string, root: SchemaEnv): boolean => {
+    if (!node) return false;
+    // A same-instance dynamic reference can resolve to a cycle at runtime.
+    // Do not guess its target or change the parameter's legacy decoding.
+    // References in properties/items are not visited by this classification.
+    if (is31 && node.$dynamicRef !== undefined) {
+      unsafe = true;
+      return false;
+    }
+    if (!results.has(baseId)) results.set(baseId, new Map());
+    const visited = results.get(baseId);
+    if (visited.has(node)) {
+      unsafe ||= visited.get(node) === undefined;
+      return !!visited.get(node);
+    }
+    visited.set(node, undefined);
+    const target = !!node.$ref && referenced(node.$ref, baseId, root);
+    // A 3.0 Reference Object ignores its siblings.
+    let result = target;
+    if (!node.$ref || is31) {
+      const member = (child: Schema) => nested(child, baseId, root);
+      // Visit every member, without short-circuiting, to find each cycle.
+      const allOf = (node.allOf ?? []).map(member);
+      const oneOf = node.oneOf?.map(member);
+      const anyOf = node.anyOf?.map(member);
+      result ||=
+        (!!node.type &&
+          [].concat(node.type).every((t) => containerTypes.includes(t))) ||
+        allOf.some(Boolean) ||
+        !!oneOf?.every(Boolean) ||
+        !!anyOf?.every(Boolean);
+    }
+    visited.set(node, result);
+    return result;
+  };
+  const nested = (node: Schema, baseId: string, root: SchemaEnv) =>
+    required(
+      node,
+      node?.$id ? resolveUrl(uriResolver, baseId, node.$id) : baseId,
+      root,
+    );
+  const referenced = (ref: string, baseId: string, root: SchemaEnv) => {
+    const target = root.refs[resolveUrl(uriResolver, baseId, ref)];
+    return target instanceof SchemaEnv
+      ? required(target.schema as Schema, target.baseId, target.root)
+      : // Ajv only inlines a target that has no references of its own.
+        required(target as Schema, baseId, root);
+  };
+  // Leave same-instance cycles and dynamic references unparsed rather than
+  // enabling validation recursion that the legacy decoding did not trigger.
+  return nested(schema, root.baseId, root) && !unsafe;
 }

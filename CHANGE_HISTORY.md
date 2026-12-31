@@ -1,3 +1,17 @@
+## <small>5.9.3 (2026-12-30)</small>
+
+* fix: classify content parameters once and keep decoded values ([3a270ea](https://github.com/cdimascio/express-openapi-validator/commit/3a270ea))
+* fix: guard JSON content classification from dynamic reference cycles (#1332) ([721faec](https://github.com/cdimascio/express-openapi-validator/commit/721faec)), closes [#1332](https://github.com/cdimascio/express-openapi-validator/issues/1332)
+* fix: include error code for empty query parameter values (#1322) ([e3c04fe](https://github.com/cdimascio/express-openapi-validator/commit/e3c04fe)), closes [#1322](https://github.com/cdimascio/express-openapi-validator/issues/1322)
+* fix: leave encoded slashes in deepObject schema references to Ajv (#1330) ([0dd387a](https://github.com/cdimascio/express-openapi-validator/commit/0dd387a)), closes [#1330](https://github.com/cdimascio/express-openapi-validator/issues/1330)
+* fix: leave self-referencing content schemas unparsed ([dcb353b](https://github.com/cdimascio/express-openapi-validator/commit/dcb353b))
+* fix: normalize OpenAPI 3.1 deepObject properties declared with type ["array"] (#1333) ([c7127cb](https://github.com/cdimascio/express-openapi-validator/commit/c7127cb)), closes [#1333](https://github.com/cdimascio/express-openapi-validator/issues/1333)
+* fix: normalize single values for deepObject array properties (#1318) ([1ebeee3](https://github.com/cdimascio/express-openapi-validator/commit/1ebeee3)), closes [#1318](https://github.com/cdimascio/express-openapi-validator/issues/1318) [#657](https://github.com/cdimascio/express-openapi-validator/issues/657) [#657](https://github.com/cdimascio/express-openapi-validator/issues/657)
+* fix: parse JSON content parameters in headers, paths and cookies ([0efced3](https://github.com/cdimascio/express-openapi-validator/commit/0efced3))
+* fix: resolve content schema references within their $id resource ([e6d47c1](https://github.com/cdimascio/express-openapi-validator/commit/e6d47c1))
+
+
+
 ## <small>5.9.2 (2026-12-27)</small>
 
 * fix: apply default style to header and cookie array parameters (#1314) ([a78584a](https://github.com/cdimascio/express-openapi-validator/commit/a78584a)), closes [#1314](https://github.com/cdimascio/express-openapi-validator/issues/1314) [#1313](https://github.com/cdimascio/express-openapi-validator/issues/1313)

@@ -8,7 +8,9 @@ import {
   ValidationSchema,
 } from '../../framework/types';
 import * as url from 'url';
+import { unescape as decodeQueryComponent } from 'querystring';
 import { dereferenceParameter, normalizeParameter } from './util';
+import { scopedLocalSchema } from './schema.traverser';
 import * as mediaTypeParser from 'media-typer';
 import * as contentTypeParser from 'content-type';
 import { parse } from 'qs';
@@ -50,11 +52,69 @@ export class RequestParameterMutator {
     apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
     path: string,
     parsedSchema: ValidationSchema,
+    private readonly arrayProperties?: ReadonlyMap<string, ReadonlyMap<string, boolean>>,
   ) {
     this.ajv = ajv;
     this._apiDocs = apiDocs;
     this.path = path;
     this.parsedSchema = parsedSchema;
+  }
+
+  // Build once per cached middleware. Each property maps to its nullable flag.
+  static deepObjectArrays(
+    apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+    parameters: (ParameterObject | ReferenceObject)[] = [],
+  ) {
+    const is31 = apiDoc.openapi.startsWith('3.1.');
+    const arrays = new Map<string, Map<string, boolean>>();
+    for (const entry of parameters) {
+      const param = dereferenceParameter(apiDoc, entry);
+      if (param.in !== 'query' || param.style !== 'deepObject') continue;
+
+      // Use the original parameter schema, rather than a merged decoding
+      // schema which may have lost the resource of a referenced property.
+      const root = scopedLocalSchema(apiDoc, param.schema, is31);
+      if (!root) continue;
+      const parts = [root];
+      for (const member of root.schema.allOf ?? []) {
+        parts.push(scopedLocalSchema(root.resource, member, is31));
+      }
+      // An unresolved member may constrain the same fields. Do not guess.
+      if (parts.some((part) => !part)) continue;
+
+      const fields = new Map<string, boolean>();
+      const seen = parts.length > 1 ? new Set<string>() : undefined;
+      for (const part of parts) {
+        for (const [key, property] of Object.entries(
+          part.schema.properties ?? {},
+        )) {
+          // Leave multiple definitions of the same field to the validator.
+          if (seen?.has(key)) {
+            fields.delete(key);
+            continue;
+          }
+          seen?.add(key);
+          const field = scopedLocalSchema(part.resource, property, is31)
+            ?.schema;
+          if (field?.type === 'array') {
+            fields.set(key, field.nullable === true);
+          } else if (is31 && Array.isArray(field?.type)) {
+            const types = field.type;
+            if (types.length === 1 && types[0] === 'array') {
+              fields.set(key, false);
+            } else if (
+              types.length === 2 &&
+              types.includes('array') &&
+              types.includes('null')
+            ) {
+              fields.set(key, true);
+            }
+          }
+        }
+      }
+      if (fields.size) arrays.set(param.name, fields);
+    }
+    return arrays.size ? arrays : undefined;
   }
 
   /**
@@ -64,9 +124,10 @@ export class RequestParameterMutator {
    */
   public modifyRequest(req: OpenApiRequest): void {
     const { parameters } = (<OpenApiRequestMetadata>req.openapi).schema;
-    const rawQuery = this.parseQueryStringUndecoded(
-      url.parse(req.originalUrl).query,
-    );
+    const rawQueryString = url.parse(req.originalUrl).query;
+    const rawQuery = this.parseQueryStringUndecoded(rawQueryString);
+    // undefined until the first CSV query array, null if no commas are encoded.
+    let rawArrayValues: Map<string, string> | null | undefined;
 
     req.query = this.handleBracketNotationQueryFields(req.query);
 
@@ -127,12 +188,21 @@ export class RequestParameterMutator {
       } else if (type === 'array' && !explode) {
         const delimiter = ARRAY_DELIMITER[parameter.style];
         this.validateArrayDelimiter(delimiter, parameter);
+        let rawValue: string | undefined;
+        if (parameter.in === 'query' && delimiter === ',') {
+          if (rawArrayValues === undefined) {
+            rawArrayValues = /%2c/i.test(rawQueryString ?? '')
+              ? this.parseRawQueryValues(rawQueryString)
+              : null;
+          }
+          rawValue = rawArrayValues?.get(name);
+        }
         this.parseJsonArrayAndMutateRequest(
           req,
           parameter.in,
           name,
           delimiter,
-          rawQuery,
+          rawValue,
         );
       } else if (type === 'array' && explode) {
         this.explodeJsonArrayAndMutateRequest(req, parameter.in, name);
@@ -184,8 +254,26 @@ export class RequestParameterMutator {
       return defaultValue;
     };
 
-    if (!req.query?.[name]) {
+    const value = req.query?.[name];
+    if (!value) {
       req.query[name] = getDefaultSchemaValue();
+    } else if (
+      this.arrayProperties &&
+      typeof value === 'object' &&
+      !Array.isArray(value)
+    ) {
+      const fields = this.arrayProperties.get(name);
+      if (fields) {
+        for (const key of Object.keys(value)) {
+          const nullable = fields.get(key);
+          if (nullable === undefined) continue;
+          const item = value[key];
+          // Leave empty nullable values for Ajv to coerce to null.
+          if (typeof item === 'string' && !(nullable && item === '')) {
+            value[key] = [item];
+          }
+        }
+      }
     }
     this.parseJsonAndMutateRequest(req, 'query', name);
     // TODO handle url encoded?
@@ -208,10 +296,15 @@ export class RequestParameterMutator {
 
     const { subtype, suffix } = parsedMediaType;
     const isMediaTypeJson = [subtype, suffix].includes('json');
-    if (isMediaTypeJson) {
-      const reqField = REQUEST_FIELDS[parameter.in];
-      this.parseJsonAndMutateRequest(req, reqField, name);
+    if (!isMediaTypeJson) return;
+    if (parameter.in !== 'query') {
+      // Handlers already receive other values (e.g. strings) as they were sent.
+      const field = REQUEST_FIELDS[parameter.in];
+      if (!this.parsedSchema[field]?.jsonContainers?.has(name)) return;
+      // Middleware such as cookie-parser may have decoded the value already.
+      if (typeof req[field]?.[name] !== 'string') return;
     }
+    this.parseJsonAndMutateRequest(req, parameter.in, name);
   }
 
   private handleFormExplode(
@@ -285,7 +378,7 @@ export class RequestParameterMutator {
    * @param $in
    * @param name
    * @param delimiter
-   * @param rawQuery
+   * @param rawValue the undecoded query value, if it contains an encoded comma
    * @private
    */
   private parseJsonArrayAndMutateRequest(
@@ -293,7 +386,7 @@ export class RequestParameterMutator {
     $in: string,
     name: string,
     delimiter: string,
-    rawQuery: Map<string, string[]>,
+    rawValue?: string,
   ): void {
     /**
      * array deserialization for query and params
@@ -302,30 +395,31 @@ export class RequestParameterMutator {
      * filter=foo%20bar%20baz
      */
     const field = REQUEST_FIELDS[$in];
-    const rawValues = [];
-    if (['query'].includes($in)) {
-      // perhaps split query from params
-      rawValues.concat(rawQuery.get(name) ?? []);
-    }
-
-    let i = 0;
     if (req[field]?.[name]) {
       if (Array.isArray(req[field][name])) return;
-      const value = req[field][name].split(delimiter);
-      const rawValue = rawValues[i++];
-      if (rawValue?.includes(delimiter)) {
-        // TODO add && !allowReserved to improve performance. When allowReserved is true, commas are common and we do not need to do this extra work
-        // Currently, rawValue is only populated for query params
-        // if the raw value contains a delimiter, decode manually
-        // parse the decode value and update req[field][name]
-        const manuallyDecodedValues = rawValue
-          .split(delimiter)
-          .map((v) => decodeURIComponent(v));
-        req[field][name] = manuallyDecodedValues;
-      } else {
-        req[field][name] = value;
-      }
+      const value: string = req[field][name];
+      req[field][name] =
+        (delimiter === ',' && this.splitRawValue(rawValue, value)) ||
+        value.split(delimiter);
     }
+  }
+
+  /**
+   * Splits a raw query value on its literal commas, then decodes each item, so
+   * that %2C stays part of an item. Spaces and pipes have to be encoded in a
+   * URL, so those delimiters are split after decoding instead.
+   */
+  private splitRawValue(
+    rawValue: string | undefined,
+    value: string,
+  ): string[] | undefined {
+    if (rawValue === undefined) return;
+    const items = rawValue
+      .split(',')
+      .map((item) => decodeQueryComponent(item.replace(/\+/g, ' ')));
+    // Keep the value from the app's query parser if it decoded it differently,
+    // e.g. qs leaves the whole value encoded when one escape is malformed.
+    return items.join(',') === value ? items : undefined;
   }
 
   // TODO is this method still necessary with the new qs processing introduced in the express-5 support
@@ -430,6 +524,21 @@ export class RequestParameterMutator {
       m.get(k)!.push(v);
       return m;
     }, new Map<string, string[]>());
+  }
+
+  /**
+   * Maps each decoded parameter name to its undecoded value. Repeated names
+   * keep the first value, as Express already turns those into an array.
+   */
+  private parseRawQueryValues(qs: string): Map<string, string> {
+    const values = new Map<string, string>();
+    for (const part of qs.split('&')) {
+      const eq = part.indexOf('=');
+      if (eq === -1) continue;
+      const name = decodeQueryComponent(part.slice(0, eq).replace(/\+/g, ' '));
+      if (!values.has(name)) values.set(name, part.slice(eq + 1));
+    }
+    return values;
   }
 
   private csvToKeyValuePairs(
