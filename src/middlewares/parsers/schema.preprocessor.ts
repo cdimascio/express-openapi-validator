@@ -141,12 +141,39 @@ export class SchemaPreprocessor {
       roots.push(schema);
     }
 
+    // Headers are documentation-only here. Use a separate index so walking
+    // their schemas cannot affect body projections or enable codecs.
+    let headerSchemas: SchemaIndex;
+    const cleanHeaders = (headers: OpenAPIV3.ResponseObject['headers']) => {
+      for (const name in headers) {
+        if (!Object.prototype.hasOwnProperty.call(headers, name)) continue;
+        const header = headers[name];
+        if ('$ref' in header) continue;
+        headerSchemas ??= new SchemaIndex(this.apiDoc, this.is31);
+        removeParameterExamples(header, headerSchemas);
+      }
+    };
+    // Clean reusable definitions in place without replacing references.
+    if (components?.headers) cleanHeaders(components.headers);
+    if (components?.parameters) {
+      for (const parameter of Object.values(components.parameters)) {
+        if (!('$ref' in parameter)) removeParameterExamples(parameter);
+      }
+    }
+
     const collectContent = (
       content: OpenAPIV3.RequestBodyObject['content'],
       request = false,
     ) => {
-      for (const media of Object.values(content ?? {})) {
+      for (const type in content) {
+        if (!Object.prototype.hasOwnProperty.call(content, type)) continue;
+        const media = content[type];
         removeExamples(media);
+        if (media?.encoding) {
+          for (const encoding of Object.values(media.encoding)) {
+            if (encoding.headers) cleanHeaders(encoding.headers);
+          }
+        }
         if (!media?.schema) continue;
         const original = media.schema;
         const schema = this.resolveSchema(original);
@@ -175,17 +202,21 @@ export class SchemaPreprocessor {
           const resolved = this.resolve<OpenAPIV3.ResponseObject>(response);
           if (!resolved) continue;
           op.responses[code] = resolved;
+          if (resolved.headers) cleanHeaders(resolved.headers);
           collectContent(resolved.content);
         }
         for (const parameter of op.parameters ?? []) {
           parameters.push(parameter);
           if ('$ref' in parameter) continue;
-          removeExamples(parameter);
+          removeParameterExamples(parameter);
           // Parameter decoding handles references independently.
           const schema = parameter.schema;
           if (schema && !('$ref' in schema)) roots.push(schema);
         }
       }
+    }
+    if (headerSchemas) {
+      for (const schema of headerSchemas.nodes) removeExamples(schema);
     }
     for (const [name, schema] of aliases)
       schemas[name] = schema as OpenAPIV3.SchemaObject;
@@ -333,8 +364,24 @@ export class SchemaPreprocessor {
 }
 
 function removeExamples(value: { example?: unknown; examples?: unknown }) {
-  delete value?.example;
-  delete value?.examples;
+  if (!value || typeof value !== 'object') return;
+  if ('example' in value) delete value.example;
+  if ('examples' in value) delete value.examples;
+}
+
+function removeParameterExamples(
+  parameter: OpenAPIV3.ParameterObject | OpenAPIV3.HeaderObject,
+  headerSchemas?: SchemaIndex,
+) {
+  removeExamples(parameter);
+  headerSchemas?.add(parameter.schema, undefined, false);
+  if (!parameter.content) return;
+  for (const type in parameter.content) {
+    if (!Object.prototype.hasOwnProperty.call(parameter.content, type)) continue;
+    const media = parameter.content[type];
+    removeExamples(media);
+    headerSchemas?.add(media.schema, undefined, false);
+  }
 }
 
 function inheritParameters(
