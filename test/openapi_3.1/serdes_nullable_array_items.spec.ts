@@ -199,7 +199,20 @@ describe('OpenAPI 3.1 SerDes through Express', () => {
         '/value': {
           post: {
             requestBody: { required: true, content },
-            responses: { 200: { description: 'OK' } },
+            responses: {
+              200: {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      required: ['kind'],
+                      properties: { kind: { type: 'string' } },
+                    },
+                  },
+                },
+              },
+            },
           },
           get: { responses: { 200: { description: 'OK', content } } },
         },
