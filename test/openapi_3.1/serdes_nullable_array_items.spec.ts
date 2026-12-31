@@ -1,4 +1,7 @@
 import { strict as assert } from 'node:assert';
+import * as express from 'express';
+import * as request from 'supertest';
+import { middleware } from '../../src';
 import { compileWrapper, createValidationAjv } from '../../src/framework/ajv';
 import { dateTime } from '../../src/framework/base.serdes';
 import { OpenAPIV3, SerDes } from '../../src/framework/types';
@@ -33,14 +36,20 @@ function validator(
   ).preProcess();
   const spec = direction === 'response' ? apiDocRes : apiDoc;
   const ajv = createValidationAjv(spec, options, direction);
-  return compileWrapper(
+  const validate = compileWrapper(
     ajv,
     {
       type: 'object',
-      properties: { value: { $ref: '#/components/schemas/Value' } },
+      properties: {
+        [direction]: {
+          type: 'object',
+          properties: { value: { $ref: '#/components/schemas/Value' } },
+        },
+      },
     },
     spec,
   );
+  return (body: object) => validate({ [direction]: body });
 }
 
 describe('OpenAPI 3.1 string type arrays with SerDes', () => {
@@ -138,7 +147,7 @@ describe('OpenAPI 3.1 string type arrays with SerDes', () => {
     assert.deepEqual(data, { value: '42' });
   });
 
-  it('deserializes strings after request validation and skips nulls', () => {
+  it('keeps request strings and nulls unchanged with a deserializer configured', () => {
     const validate = validator(
       { type: ['null', 'string'], format: 'date-time' },
       dateTime.deserializer,
@@ -146,7 +155,7 @@ describe('OpenAPI 3.1 string type arrays with SerDes', () => {
     );
     const data = { value: iso };
     assert.equal(validate(data), true);
-    assert.deepEqual(data, { value: new Date(iso) });
+    assert.deepEqual(data, { value: iso });
     const empty = { value: null };
     assert.equal(validate(empty), true);
     assert.equal(empty.value, null);
@@ -175,5 +184,113 @@ describe('OpenAPI 3.1 string type arrays with SerDes', () => {
     const data = { value: 42 };
     assert.equal(validate(data), true);
     assert.equal(data.value, 42);
+  });
+});
+
+describe('OpenAPI 3.1 SerDes through Express', () => {
+  const date = { type: ['string', 'null'], format: 'date-time' };
+
+  function client(schema: object, body: object = { internal: 42 }) {
+    const content = { 'application/json': { schema } };
+    const apiSpec = {
+      openapi: '3.1.0',
+      info: { title: 'SerDes', version: '1' },
+      paths: {
+        '/value': {
+          post: {
+            requestBody: { required: true, content },
+            responses: { 200: { description: 'OK' } },
+          },
+          get: { responses: { 200: { description: 'OK', content } } },
+        },
+      },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use(
+      middleware({
+        apiSpec: apiSpec as OpenAPIV3.DocumentV3,
+        serDes: [dateTime, { format: 'custom', serialize: () => 'wire' }],
+        validateResponses: true,
+      }),
+    );
+    app.post('/value', (req, res) => {
+      res.json({ kind: typeof req.body.v });
+    });
+    app.get('/value', (_req, res) => {
+      res.json(body);
+    });
+    app.use(((err, _req, res, _next) => {
+      res.status(err.status || 500).json({ message: err.message });
+    }) as express.ErrorRequestHandler);
+    return request(app);
+  }
+
+  it('rejects an object when only its serialized replacement would satisfy the root schema', async () => {
+    const result = await client({ ...field(), enum: ['wire'] })
+      .get('/value')
+      .expect(500);
+    assert.match(result.body.message, /must be string/);
+    assert.equal(result.body.internal, undefined);
+  });
+
+  it('sends the serialized nested value and rejects ignored writes', async () => {
+    const schema = { type: 'object', properties: { v: field() } };
+    const internal = { internal: 42 };
+    await client(schema, { v: internal })
+      .get('/value')
+      .expect(200, { v: 'wire' });
+    await client(schema, Object.freeze({ v: internal }))
+      .get('/value')
+      .expect(500);
+    await client(schema, {
+      get v() {
+        return internal;
+      },
+      set v(_value) {
+        /* intentionally ignored */
+      },
+    })
+      .get('/value')
+      .expect(500);
+  });
+
+  for (const keyword of ['oneOf', 'anyOf', 'allOf']) {
+    it(
+      'validates the original request string throughout ' + keyword,
+      async () => {
+        const schema = {
+          [keyword]: [
+            {
+              type: 'object',
+              properties: {
+                v: date,
+                tag: { const: keyword === 'allOf' ? 'ok' : 'other' },
+              },
+            },
+            {
+              type: 'object',
+              properties: { v: { type: 'string' }, tag: { const: 'ok' } },
+            },
+          ],
+        };
+        await client(schema)
+          .post('/value')
+          .send({ v: iso, tag: 'ok' })
+          .expect(200, { kind: 'string' });
+      },
+    );
+  }
+
+  it('rejects duplicate date strings in requests with uniqueItems', async () => {
+    const result = await client({
+      type: 'array',
+      items: date,
+      uniqueItems: true,
+    })
+      .post('/value')
+      .send([iso, iso])
+      .expect(400);
+    assert.match(result.body.message, /duplicate items/);
   });
 });

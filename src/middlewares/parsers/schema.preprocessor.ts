@@ -289,30 +289,19 @@ export class SchemaPreprocessor {
   // Keep the wire type check after response serialization and before request
   // deserialization. The matching Ajv keywords live in framework/ajv.
   private handleSerDes(schema: Schema, index: SchemaIndex, response: boolean) {
-    if (!schema.format) return;
-    const codecs = this.options.serDesMap?.[schema.format];
-    if (!codecs) return;
     const type = schema.type;
-    // Mixed unions do not have an unambiguous string codec.
-    if (
-      type !== 'string' &&
-      (!this.is31 ||
-        !Array.isArray(type) ||
-        !type.includes('string') ||
-        !type.every((t) => t === 'string' || t === 'null'))
-    )
-      return;
-
-    if (codecs.deserialize && (!response || type === 'string')) {
-      this.hasDeserializers = true;
-      schema['x-eov-req-serdes'] = codecs;
-    }
-    if (Array.isArray(type)) {
-      // Requests retain native type checks and coercion ahead of the post
-      // hook. Avoid new response writes where a failed branch could leak them.
+    if (!schema.format) return;
+    if (type !== 'string') {
+      // Only enable new conversions on the response copy. Request bodies
+      // must retain their wire values through composition and uniqueItems.
       if (
         !response ||
-        !codecs.serialize ||
+        !this.is31 ||
+        !Array.isArray(type) ||
+        !this.options.serDesMap?.[schema.format]?.serialize ||
+        !type.includes('string') ||
+        !type.every((t) => t === 'string' || t === 'null') ||
+        // A failed alternative cannot roll back response writes.
         index.unresolvedAlternative ||
         index.alternatives.has(schema)
       )
@@ -326,6 +315,8 @@ export class SchemaPreprocessor {
       return;
     }
 
+    const codecs = this.options.serDesMap?.[schema.format];
+    if (!codecs) return;
     schema['x-eov-type'] = schema.type;
     // Ajv requires an explicit type for nullable, including nullable: false.
     if ('nullable' in schema)
@@ -333,6 +324,10 @@ export class SchemaPreprocessor {
         type: ['string', 'number', 'boolean', 'object', 'array'],
       });
     else delete schema.type;
+    if (codecs.deserialize) {
+      this.hasDeserializers = true;
+      schema['x-eov-req-serdes'] = codecs;
+    }
     if (codecs.serialize) schema['x-eov-res-serdes'] = codecs;
   }
 }

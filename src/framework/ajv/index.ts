@@ -413,19 +413,26 @@ function createAjv(
           const serialize = it.opts.coerceTypes === 'array'
             ? _`${input} && !(Array.isArray(${data}) && ${data}.length === 1)`
             : input;
-          gen.if(serialize, () => {
+          // The root { response: body } wrapper is discarded by Express
+          // middleware. Only replace values inside the actual response.
+          // Compare parents at runtime because a $ref can serve both roles.
+          gen.if(_`${serialize} && ${it.parentData} !== ${N.rootData}`, () => {
+            // A frozen property or setter may silently discard the write.
+            // Validate the stored value, never a temporary replacement.
+            const stored = _`${it.parentData}[${it.parentDataProperty}]`;
             const value = gen.let('serialized');
             gen.try(
-              () => gen.assign(value, _`${codec}.serialize(${data})`),
+              () => {
+                gen.assign(value, _`${codec}.serialize(${data})`);
+                gen.if(_`typeof ${value} === "string"`, () => {
+                  gen.assign(stored, value);
+                  gen.assign(data, stored);
+                });
+              },
               () => gen.assign(value, _`undefined`),
             );
-            gen.if(
-              _`typeof ${value} === "string"`,
-              () => {
-                gen.assign(data, value);
-                gen.assign(_`${it.parentData}[${it.parentDataProperty}]`, value);
-              },
-              () => cxt.error(),
+            gen.if(_`typeof ${value} !== "string" || ${data} !== ${value}`, () =>
+              cxt.error(),
             );
           });
           const valid = gen.name('valid');
