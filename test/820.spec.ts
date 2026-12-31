@@ -18,7 +18,11 @@ const spec = (): OpenAPIV3.DocumentV3 => ({
           content: {
             'multipart/form-data': {
               schema: ref('Upload'),
-              encoding: { description: { contentType: 'application/json' } },
+              encoding: {
+                description: { contentType: 'application/json' },
+                listed: { contentType: 'text/plain, application/json' },
+                plain: { contentType: 'text/plain' },
+              },
             },
           },
         },
@@ -34,8 +38,11 @@ const spec = (): OpenAPIV3.DocumentV3 => ({
           image: { type: 'string', format: 'binary' },
           description: ref('Description'),
           alias: ref('Alias'),
-          descriptions: ref('Descriptions'),
+          listed: ref('Description'),
+          plain: ref('Description'),
+          nullable: ref('Nullable'),
           tags: ref('Tags'),
+          someTags: ref('SomeTags'),
           note: ref('Note'),
           inlineDescription: {
             type: 'object',
@@ -53,8 +60,9 @@ const spec = (): OpenAPIV3.DocumentV3 => ({
         properties: { imageNumber: { type: 'number' } },
       },
       Alias: ref('Description'),
-      Descriptions: { type: 'array', items: ref('Description') },
+      Nullable: { type: 'object', nullable: true },
       Tags: { type: 'array', items: { type: 'string' } },
+      SomeTags: { type: 'array', minItems: 1, items: { type: 'string' } },
       Note: { type: 'string' },
     },
   },
@@ -100,13 +108,19 @@ describe('#820 - multipart fields that reference a schema', () => {
       .expect(200)
       .then((r) => expect(r.body.alias).to.deep.equal({ imageNumber: 1 })));
 
-  it('should parse a referenced array', async () =>
+  it('should parse null for a referenced nullable object', async () =>
     upload()
-      .field('descriptions', '[{"imageNumber": 1}]')
+      .field('nullable', 'null')
       .expect(200)
-      .then((r) =>
-        expect(r.body.descriptions).to.deep.equal([{ imageNumber: 1 }]),
-      ));
+      .then((r) => expect(r.body.nullable).to.equal(null)));
+
+  it('should only parse an object if its encoding allows JSON', async () => {
+    const text = '{"imageNumber": 1}';
+    const r = await upload().field('listed', text).expect(200);
+    expect(r.body.listed).to.deep.equal({ imageNumber: 1 });
+    const e = await upload().field('plain', text).expect(400);
+    expect(e.body.errors[0].message).to.equal('must be object');
+  });
 
   it('should validate the parsed object', async () =>
     upload()
@@ -116,13 +130,32 @@ describe('#820 - multipart fields that reference a schema', () => {
         expect(r.body.errors[0].path).to.equal('/body/description/imageNumber'),
       ));
 
-  it('should reject text that is not JSON', async () =>
-    upload()
-      .field('description', 'one')
-      .expect(400)
-      .then((r) =>
-        expect(r.body.errors[0].message).to.equal('must be object'),
-      ));
+  it('should reject text that is not a JSON object', async () => {
+    for (const text of ['one', '1', '[]', '{one']) {
+      const r = await upload().field('description', text).expect(400);
+      expect(r.body.errors[0].message).to.equal('must be object');
+    }
+  });
+
+  it('should not try to parse ordinary text', async () => {
+    const parse = JSON.parse;
+    const parsed: string[] = [];
+    JSON.parse = (text, reviver) => {
+      parsed.push(text);
+      return parse(text, reviver);
+    };
+    try {
+      await upload(coercing)
+        .field('description', 'ordinary text')
+        .field('tags', '["ordinary text"]')
+        .field('note', '{"ordinary": "text"}');
+    } finally {
+      JSON.parse = parse;
+    }
+    expect(parsed).not.to.include('ordinary text');
+    expect(parsed).not.to.include('["ordinary text"]');
+    expect(parsed).not.to.include('{"ordinary": "text"}');
+  });
 
   it('should keep a referenced string that looks like JSON', async () =>
     upload()
@@ -137,18 +170,30 @@ describe('#820 - multipart fields that reference a schema', () => {
     }
   });
 
-  it('should keep text that is coerced to a referenced array', async () => {
-    for (const text of ['12345678901234567890', '"a"', 'null', '{"a":1}']) {
-      const r = await upload(coercing).field('tags', text).expect(200);
-      expect(r.body.tags).to.deep.equal([text]);
+  const texts = ['a', '[]', '["a"]', '{"a":1}', '"a"', 'null', '1.0'];
+
+  it('should keep a single field of a referenced array as one item', async () => {
+    for (const name of ['tags', 'someTags']) {
+      for (const text of texts) {
+        const r = await upload(coercing).field(name, text).expect(200);
+        expect(r.body[name]).to.deep.equal([text]);
+      }
     }
   });
 
-  it('should parse a referenced array before coercing it', async () =>
-    upload(coercing)
-      .field('tags', '["a"]')
-      .expect(200)
-      .then((r) => expect(r.body.tags).to.deep.equal(['a'])));
+  it('should keep repeated fields of a referenced array', async () => {
+    for (const target of [app, coercing]) {
+      for (const name of ['tags', 'someTags']) {
+        for (const text of texts) {
+          const r = await upload(target)
+            .field(name, text)
+            .field(name, 'b')
+            .expect(200);
+          expect(r.body[name]).to.deep.equal([text, 'b']);
+        }
+      }
+    }
+  });
 
   it('should still parse a bracketed field of an inline schema', async () => {
     const fields = {

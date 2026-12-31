@@ -105,7 +105,7 @@ export class RequestValidator {
     const contentType = ContentType.from(req);
     const key = parser.parse(path, contentType);
     const middleware = compileOnce(this.middlewareCache, key, () =>
-      this.buildMiddleware(path, reqSchema, key.schema),
+      this.buildMiddleware(path, reqSchema, key),
     );
     return middleware(req, res, next, contentType);
   }
@@ -127,7 +127,7 @@ export class RequestValidator {
   private buildMiddleware(
     path: string,
     reqSchema: OperationObject,
-    body: BodySchema,
+    { schema: body, encoding }: BodySelection,
   ) {
     const apiDoc = this.apiDoc;
     const metadata = decodingSchema(apiDoc, body);
@@ -135,7 +135,7 @@ export class RequestValidator {
       (reqSchema.requestBody as OpenAPIV3.RequestBodyObject)?.required === true;
     const binary = metadata?.format === 'binary';
     const structured = !binary && Object.keys(body).length > 0;
-    const referencedTypes = this.referencedTypes(metadata);
+    const referencedObjects = this.referencedObjects(metadata, encoding);
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
     const { parameters, resolvedParameterSchemas, constraints, contents } =
       schemaParser.parse(path, reqSchema.parameters);
@@ -254,7 +254,7 @@ export class RequestValidator {
       if (contentType.mediaType === 'multipart/form-data') {
         // make req.body {}
         req.body ??= {};
-        this.multipartNested(req, metadata, referencedTypes);
+        this.multipartNested(req, metadata, referencedObjects);
       }
 
       // HACK for express 5, Restore the original descriptor
@@ -349,18 +349,27 @@ export class RequestValidator {
     };
   }
 
-  // Find the object and array fields behind a reference. Resolve them once
-  // while compiling an operation, never per request.
-  private referencedTypes(metadata: Schema): Map<string, string> {
-    const types = new Map<string, string>();
+  // Find the fields that reference an object and are sent as JSON, which is the
+  // default for objects. Leave referenced arrays alone: with coerceTypes: 'array'
+  // their text can be a valid item. Resolve once while compiling an operation,
+  // never per request.
+  private referencedObjects(
+    metadata: Schema,
+    encoding: BodySelection['encoding'],
+  ): Set<string> {
+    const names = new Set<string>();
     for (const [key, schema] of Object.entries(metadata?.properties ?? {})) {
-      const type = schema?.$ref && decodingSchema(this.apiDoc, schema).type;
-      if (type === 'array' || type === 'object') types.set(key, type);
+      if (!schema?.$ref) continue;
+      const json = jsonContent.test(
+        encoding?.[key]?.contentType ?? 'application/json',
+      );
+      if (json && decodingSchema(this.apiDoc, schema).type === 'object')
+        names.add(key);
     }
-    return types;
+    return names;
   }
 
-  private multipartNested(req, metadata, referencedTypes: Map<string, string>) {
+  private multipartNested(req, metadata, referencedObjects: Set<string>) {
     if (!req.body) {
       return;
     }
@@ -375,16 +384,13 @@ export class RequestValidator {
         } catch (e) {
           // NOOP
         }
-      } else if (referencedTypes.has(key) && typeof value === 'string') {
+      } else if (
+        referencedObjects.has(key) &&
+        typeof value === 'string' &&
+        jsonObject.test(value)
+      ) {
         try {
-          const parsed = JSON.parse(value);
-          // coerceTypes: 'array' accepts any text for a referenced array, so
-          // only replace text that holds an array itself.
-          const matches =
-            referencedTypes.get(key) === 'array'
-              ? Array.isArray(parsed)
-              : typeof parsed === 'object';
-          if (matches) req.body[key] = parsed;
+          req.body[key] = JSON.parse(value);
         } catch (e) {
           // NOOP
         }
@@ -448,6 +454,12 @@ export class RequestValidator {
     }
   }
 }
+
+// An encoding can list several media types or use a wildcard.
+const jsonContent = /[/+]json\b|(application|\*)\/\*/i;
+
+// Other text, except null, never holds an object, so do not try to parse it.
+const jsonObject = /^\s*(\{|null\s*$)/;
 
 // Match the normal Ajv wrapper error, including its /body instance path.
 const missingBodyError = {
