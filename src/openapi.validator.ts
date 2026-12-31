@@ -182,8 +182,8 @@ export class OpenApiValidator {
       let fumw;
       middlewares.push(function multipartMiddleware(req, res, next) {
         return pContext
-          .then(({ context: { apiDoc } }) => {
-            fumw = fumw || self.multipartMiddleware(apiDoc);
+          .then(({ context }) => {
+            fumw = fumw || self.multipartMiddleware(context);
             return fumw(req, res, next);
           })
           .catch(next);
@@ -277,10 +277,13 @@ export class OpenApiValidator {
     return middlewares.applyOpenApiMetadata(context, responseApiDoc);
   }
 
-  private multipartMiddleware(apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1) {
-    return middlewares.multipart(apiDoc, {
+  private multipartMiddleware(context: OpenApiContext) {
+    return middlewares.multipart(context.apiDoc, {
       multerOpts: this.options.fileUploader,
       ajvOpts: this.ajvOpts.multipart,
+      validateFileContentType: this.options.validateRequests
+        ? (req) => context.requestMetadata.has(routeMatch(req))
+        : undefined,
     });
   }
 
