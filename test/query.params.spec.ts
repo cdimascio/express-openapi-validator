@@ -2,16 +2,17 @@ import * as path from 'path';
 import * as express from 'express';
 import { expect } from 'chai';
 import * as request from 'supertest';
+import * as OpenApiValidator from '../src';
 import { createApp } from './common/app';
 import * as packageJson from '../package.json';
 import { AppWithServer } from './common/app.common';
 
 describe(packageJson.name, () => {
+  const apiSpec = path.join('test', 'resources', 'query.params.yaml');
   let app: AppWithServer;
 
   before(async () => {
     // Set up the express app
-    const apiSpec = path.join('test', 'resources', 'query.params.yaml');
     app = await createApp({ apiSpec }, 3005, (app) =>
       app.use(
         `${app.basePath}`,
@@ -257,21 +258,23 @@ describe(packageJson.name, () => {
 
   for (const queryParser of ['simple', 'extended']) {
     it(`should keep the ${queryParser} query parser result for malformed percent escapes`, async () => {
-      const original = app.get('query parser');
-      app.set('query parser', queryParser);
-      try {
-        const r = await request(app)
-          .get(`${app.basePath}/no_explode?tags=a%2Cb%20c%ZZ,caf%C3%A9`)
-          .expect(200);
-        // qs leaves the whole value encoded, querystring decodes what it can
-        expect(r.body.query.tags).to.deep.equal(
-          queryParser === 'extended'
-            ? ['a%2Cb%20c%ZZ', 'caf%C3%A9']
-            : ['a,b c%ZZ', 'café'],
-        );
-      } finally {
-        app.set('query parser', original);
-      }
+      // Express 4 captures the parser when the first middleware is mounted.
+      const parserApp = express();
+      parserApp.set('query parser', queryParser);
+      parserApp.use(OpenApiValidator.middleware({ apiSpec }));
+      parserApp.get('/v1/no_explode', (req, res) => {
+        res.json({ query: req.query });
+      });
+
+      const r = await request(parserApp)
+        .get('/v1/no_explode?tags=a%2Cb%20c%ZZ,caf%C3%A9')
+        .expect(200);
+      // qs leaves the whole value encoded, querystring decodes what it can
+      expect(r.body.query.tags).to.deep.equal(
+        queryParser === 'extended'
+          ? ['a%2Cb%20c%ZZ', 'caf%C3%A9']
+          : ['a,b c%ZZ', 'café'],
+      );
     });
   }
 

@@ -1,5 +1,5 @@
 // Run from the project root with node benchmark/query-arrays.js ./dist [other dist directories]
-// Times request parameter mutation for several explode: false array parameters.
+// Times request parameter mutation for non-exploded arrays and scalar controls.
 const { performance } = require('node:perf_hooks');
 const path = require('node:path');
 const querystring = require('node:querystring');
@@ -7,13 +7,13 @@ const querystring = require('node:querystring');
 const dirs = process.argv.slice(2);
 if (!dirs.length) throw new Error('Pass at least one compiled dist directory');
 
-function createMutator(dir, count) {
+function createMutator(dir, count, type) {
   const { RequestParameterMutator } = require(
     path.resolve(dir, 'middlewares/parsers/req.parameter.mutator'),
   );
   const properties = {};
   const parameters = Array.from({ length: count }, (_, i) => {
-    const schema = { type: 'array', items: { type: 'string' } };
+    const schema = type === 'array' ? { type, items: { type: 'string' } } : { type };
     properties[`p${i}`] = schema;
     return {
       name: `p${i}`,
@@ -29,9 +29,11 @@ function createMutator(dir, count) {
   return { mutator, parameters };
 }
 
-function measure(dir, count, value, iterations = 10000) {
-  const { mutator, parameters } = createMutator(dir, count);
-  const query = parameters.map((p) => `${p.name}=${value}`).join('&');
+function measure(dir, count, type, value, iterations = 10000) {
+  const { mutator, parameters } = createMutator(dir, count, type);
+  const query = parameters
+    .map((p, i) => `${p.name}=${type === 'string' && i > 0 ? 'abc' : value}`)
+    .join('&');
   const decoded = querystring.parse(query);
   const run = () => {
     const start = performance.now();
@@ -51,9 +53,14 @@ function measure(dir, count, value, iterations = 10000) {
 
 console.log('Median microseconds per request');
 for (const count of [1, 10, 25]) {
-  for (const value of ['a,b,c', 'a%2Cb,c']) {
-    const row = { parameters: count, value };
-    for (const dir of dirs) row[dir] = measure(dir, count, value);
+  for (const [type, value] of [
+    ['array', 'a,b,c'],
+    ['array', 'a%2Cb,c'],
+    ['string', 'abc'],
+    ['string', 'a%2Cb'],
+  ]) {
+    const row = { parameters: count, type, value };
+    for (const dir of dirs) row[dir] = measure(dir, count, type, value);
     console.log(row);
   }
 }

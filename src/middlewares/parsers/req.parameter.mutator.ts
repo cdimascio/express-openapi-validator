@@ -67,11 +67,8 @@ export class RequestParameterMutator {
     const { parameters } = (<OpenApiRequestMetadata>req.openapi).schema;
     const rawQueryString = url.parse(req.originalUrl).query;
     const rawQuery = this.parseQueryStringUndecoded(rawQueryString);
-    // Raw values only differ from the decoded ones once split when they
-    // contain an encoded comma, so most requests never build this lookup.
-    const rawArrayValues = /%2c/i.test(rawQueryString ?? '')
-      ? this.parseRawQueryValues(rawQueryString)
-      : undefined;
+    // undefined until the first CSV query array, null if no commas are encoded.
+    let rawArrayValues: Map<string, string> | null | undefined;
 
     req.query = this.handleBracketNotationQueryFields(req.query);
 
@@ -132,12 +129,21 @@ export class RequestParameterMutator {
       } else if (type === 'array' && !explode) {
         const delimiter = ARRAY_DELIMITER[parameter.style];
         this.validateArrayDelimiter(delimiter, parameter);
+        let rawValue: string | undefined;
+        if (parameter.in === 'query' && delimiter === ',') {
+          if (rawArrayValues === undefined) {
+            rawArrayValues = /%2c/i.test(rawQueryString ?? '')
+              ? this.parseRawQueryValues(rawQueryString)
+              : null;
+          }
+          rawValue = rawArrayValues?.get(name);
+        }
         this.parseJsonArrayAndMutateRequest(
           req,
           parameter.in,
           name,
           delimiter,
-          parameter.in === 'query' ? rawArrayValues?.get(name) : undefined,
+          rawValue,
         );
       } else if (type === 'array' && explode) {
         this.explodeJsonArrayAndMutateRequest(req, parameter.in, name);
