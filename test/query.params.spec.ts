@@ -2,16 +2,17 @@ import * as path from 'path';
 import * as express from 'express';
 import { expect } from 'chai';
 import * as request from 'supertest';
+import * as OpenApiValidator from '../src';
 import { createApp } from './common/app';
 import * as packageJson from '../package.json';
 import { AppWithServer } from './common/app.common';
 
 describe(packageJson.name, () => {
+  const apiSpec = path.join('test', 'resources', 'query.params.yaml');
   let app: AppWithServer;
 
   before(async () => {
     // Set up the express app
-    const apiSpec = path.join('test', 'resources', 'query.params.yaml');
     app = await createApp({ apiSpec }, 3005, (app) =>
       app.use(
         `${app.basePath}`,
@@ -29,7 +30,13 @@ describe(packageJson.name, () => {
           .get(`/allow_reserved`, (req, res) => {
             res.json(req.body);
           })
+          .get(`/allow_reserved/array_no_explode`, (req, res) => {
+            res.json({ query: req.query });
+          })
           .get(`/no_explode`, (req, res) => {
+            res.json({ query: req.query });
+          })
+          .get(`/no_explode/delimiters`, (req, res) => {
             res.json({ query: req.query });
           })
           .get(`/no_explode/required`, (req, res) => {
@@ -176,4 +183,116 @@ describe(packageJson.name, () => {
         expect(r.body.errors).to.be.an('array').with.length(1);
         expect(r.body.errors[0].path).to.equal('/query/tags');
       }));
+
+  it('should preserve percent-encoded commas in explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a%2Cb,c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b', 'c']);
+      }));
+
+  it('should decode multiple percent-encoded elements in explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=one%2Ctwo,three%20four,five`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal([
+          'one,two',
+          'three four',
+          'five',
+        ]);
+      }));
+
+  it('should decode UTF-8 percent-encoded elements in explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=caf%C3%A9%2Ctea,milk`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['café,tea', 'milk']);
+      }));
+
+  it('should preserve = characters inside explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a,b=c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a', 'b=c']);
+      }));
+
+  it('should preserve ? characters inside explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a,b?c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a', 'b?c']);
+      }));
+
+  it('should preserve =, ?, and percent-encoded commas with allowReserved: true', async () =>
+    request(app)
+      .get(`${app.basePath}/allow_reserved/array_no_explode?tags=a%2Cb,c=d?e`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b', 'c=d?e']);
+      }));
+
+  it('should decode + as space with allowReserved: true on explode: false array query params', async () =>
+    request(app)
+      .get(`${app.basePath}/allow_reserved/array_no_explode?tags=a+b,c%2Cd`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a b', 'c,d']);
+      }));
+
+  it('should not split on a percent-encoded comma when there is no literal comma', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?tags=a%2cb`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b']);
+      }));
+
+  it('should preserve percent-encoded commas when the parameter name is encoded', async () =>
+    request(app)
+      .get(`${app.basePath}/no_explode?%74ags=a%2Cb,c`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.tags).to.deep.equal(['a,b', 'c']);
+      }));
+
+  for (const queryParser of ['simple', 'extended']) {
+    it(`should keep the ${queryParser} query parser result for malformed percent escapes`, async () => {
+      // Express 4 captures the parser when the first middleware is mounted.
+      const parserApp = express();
+      parserApp.set('query parser', queryParser);
+      parserApp.use(OpenApiValidator.middleware({ apiSpec }));
+      parserApp.get('/v1/no_explode', (req, res) => {
+        res.json({ query: req.query });
+      });
+
+      const r = await request(parserApp)
+        .get('/v1/no_explode?tags=a%2Cb%20c%ZZ,caf%C3%A9')
+        .expect(200);
+      // qs leaves the whole value encoded, querystring decodes what it can
+      expect(r.body.query.tags).to.deep.equal(
+        queryParser === 'extended'
+          ? ['a%2Cb%20c%ZZ', 'caf%C3%A9']
+          : ['a,b c%ZZ', 'café'],
+      );
+    });
+  }
+
+  for (const [name, query, expected] of [
+    ['spaceDelimited %20', 'spaces=a%20b%2Cc%20d', ['a', 'b,c', 'd']],
+    ['pipeDelimited |', 'pipes=a|b%2Cc|d', ['a', 'b,c', 'd']],
+    ['pipeDelimited %7C', 'pipes=a%7Cb%2Cc%7Cd', ['a', 'b,c', 'd']],
+  ] as [string, string, string[]][]) {
+    it(`should split ${name} explode: false array query params`, async () =>
+      request(app)
+        .get(`${app.basePath}/no_explode/delimiters?${query}`)
+        .expect(200)
+        .then((r) => {
+          expect(r.body.query[query.split('=')[0]]).to.deep.equal(expected);
+        }));
+  }
 });
