@@ -39,6 +39,9 @@ describe(packageJson.name, () => {
           .get(`/no_explode/delimiters`, (req, res) => {
             res.json({ query: req.query });
           })
+          .get(`/default_explode/delimiters`, (req, res) => {
+            res.json({ query: req.query });
+          })
           .get(`/no_explode/required`, (req, res) => {
             res.json({ query: req.query });
           })
@@ -295,4 +298,28 @@ describe(packageJson.name, () => {
           expect(r.body.query[query.split('=')[0]]).to.deep.equal(expected);
         }));
   }
+
+  for (const [name, query, expected] of [
+    ['split spaceDelimited %20', 'spaces=1%202%203', [1, 2, 3]],
+    ['split pipeDelimited |', 'pipes=1|2|3', [1, 2, 3]],
+    ['split pipeDelimited %7C', 'pipes=1%7C2%7C3', [1, 2, 3]],
+    ['accept repeated spaceDelimited', 'spaces=1&spaces=2', [1, 2]],
+    ['accept repeated pipeDelimited', 'pipes=1&pipes=2', [1, 2]],
+  ] as [string, string, number[]][]) {
+    it(`should ${name} array query params when explode is not set`, async () =>
+      request(app)
+        .get(`${app.basePath}/default_explode/delimiters?${query}`)
+        .expect(200)
+        .then((r) => {
+          expect(r.body.query[query.split('=')[0]]).to.deep.equal(expected);
+        }));
+  }
+
+  it('should not split pipeDelimited array query params when explode is true', async () =>
+    request(app)
+      .get(`${app.basePath}/default_explode/delimiters?exploded=a%7Cb`)
+      .expect(200)
+      .then((r) => {
+        expect(r.body.query.exploded).to.deep.equal(['a|b']);
+      }));
 });
