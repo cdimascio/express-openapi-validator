@@ -97,7 +97,8 @@ export class SchemaPreprocessor {
       if (!this.is31 && schema.type === undefined && 'nullable' in schema)
         delete schema.nullable;
     }
-    for (const schema of index.transforms) this.handleSerDes(schema);
+    for (const schema of index.transforms)
+      this.handleSerDes(schema, index, direction === 'writeOnly');
     projectRequired(index, direction);
   }
 
@@ -287,8 +288,33 @@ export class SchemaPreprocessor {
 
   // Keep the wire type check after response serialization and before request
   // deserialization. The matching Ajv keywords live in framework/ajv.
-  private handleSerDes(schema: Schema) {
-    if (schema.type !== 'string' || !schema.format) return;
+  private handleSerDes(schema: Schema, index: SchemaIndex, response: boolean) {
+    const type = schema.type;
+    if (!schema.format) return;
+    if (type !== 'string') {
+      // Only enable new conversions on the response copy. Request bodies
+      // must retain their wire values through composition and uniqueItems.
+      if (
+        !response ||
+        !this.is31 ||
+        !Array.isArray(type) ||
+        !this.options.serDesMap?.[schema.format]?.serialize ||
+        !type.includes('string') ||
+        !type.every((t) => t === 'string' || t === 'null') ||
+        // A failed alternative cannot roll back response writes.
+        index.unresolvedAlternative ||
+        index.alternatives.has(schema)
+      )
+        return;
+      schema['x-eov-res-string'] = { type };
+      if ('nullable' in schema) {
+        schema['x-eov-res-string'].nullable = schema.nullable;
+        delete schema.nullable;
+      }
+      delete schema.type;
+      return;
+    }
+
     const codecs = this.options.serDesMap?.[schema.format];
     if (!codecs) return;
     schema['x-eov-type'] = schema.type;
