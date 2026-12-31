@@ -1,9 +1,10 @@
 {
   "name": "express-openapi-validator",
-  "version": "5.9.3",
+  "version": "5.9.4",
   "description": "Automatically validate API requests and responses with OpenAPI 3 and Express.",
   "main": "dist/index.js",
   "scripts": {
+    "changelog": "conventional-changelog -p express-openapi-validator -i CHANGE_HISTORY.md -s",
     "compile": "rimraf dist && tsc && node scripts/build-parser.cjs",
     "compile:release": "rimraf dist && tsc --sourceMap false && node scripts/build-parser.cjs",
     "test": "mocha -r source-map-support/register -r ts-node/register --files --recursive -R spec 'test/**/*.spec.ts' 'test/*.spec.ts'",

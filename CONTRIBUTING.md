@@ -96,11 +96,16 @@ If you are not a project, you may ignore this section
 
 ### Generate Change Log
 
-Run the following each time a release is cut.
+Install the CLI once for your active Node.js version.
 
 ```shell
 npm install -g conventional-changelog-cli
-conventional-changelog -p express-openapi-validator -i CHANGE_HISTORY.md -s
+```
+
+After updating the package version and before tagging the release, run the following once to prepend the release notes to `CHANGE_HISTORY.md`.
+
+```shell
+npm run changelog
 ```
 
 ## Thanks!
