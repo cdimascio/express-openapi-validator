@@ -284,11 +284,24 @@ class AuthValidator {
           throw Error(`query parameter '${scheme.name}' required`);
         }
       } else if (scheme.in === 'cookie') {
-        if (!req.cookies[scheme.name] && !req.signedCookies?.[scheme.name]) {
+        if (!this.hasCookie(scheme.name)) {
           throw Error(`cookie '${scheme.name}' required`);
         }
       }
     }
+  }
+
+  private hasCookie(name: string): boolean {
+    const { req } = this;
+    if (req.cookies || req.signedCookies) {
+      return !!(req.cookies?.[name] || req.signedCookies?.[name]);
+    }
+    // Without `cookie-parser` middleware, e.g. when `express-session` reads the
+    // cookie itself, only the raw header is available
+    return (req.headers.cookie ?? '').split(';').some((cookie) => {
+      const [key, value] = cookie.split('=', 2);
+      return key.trim() === name && !!value?.trim();
+    });
   }
 }
 
