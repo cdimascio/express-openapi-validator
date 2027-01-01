@@ -1,5 +1,118 @@
 import Ajv from 'ajv';
+import { isDeepStrictEqual } from 'util';
 import { OpenAPIV3 } from '../../framework/types';
+import { localTarget, Schema } from './schema.traverser';
+
+/**
+ * Returns the one default that a schema's `allOf` members and references
+ * agree on, or undefined. Ajv applies only a `default` written on the
+ * property schema itself, so a default inside `allOf` is otherwise lost
+ * (#1065). A schema with its own `default` wins over its members. When
+ * members disagree, or a `$ref` cannot be resolved, no default is inferred.
+ */
+export function allOfDefault(
+  doc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  schema: Schema,
+): unknown {
+  const ignoreRefSiblings = doc.openapi.startsWith('3.0.');
+  const defaults: unknown[] = [];
+  const seen = new Set<Schema>();
+  let unresolved = false;
+
+  const visit = (node: Schema, resource: object): void => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    // In OpenAPI 3.1 an `$id` starts a resource with its own local pointers.
+    if (!ignoreRefSiblings && node.$id) resource = node;
+
+    const followRef = () => {
+      const target = localTarget(resource, node.$ref);
+      if (target === undefined) unresolved = true;
+      else visit(target, resource);
+    };
+    // An OpenAPI 3.0 Reference Object ignores every keyword next to `$ref`.
+    if (node.$ref && ignoreRefSiblings) return followRef();
+    if (node.default !== undefined) {
+      defaults.push(node.default);
+      return;
+    }
+    if (node.$ref) followRef();
+    node.allOf?.forEach((member) => visit(member, resource));
+  };
+  visit(schema, doc);
+
+  const [first, ...rest] = defaults;
+  return !unresolved && rest.every((value) => isDeepStrictEqual(value, first))
+    ? first
+    : undefined;
+}
+
+// Dereferencing merges the keywords next to a `$ref` into its target, so the
+// default of a parameter is decided on a bundled copy of the document and
+// recorded here while the spec loads.
+const recordedDefaults = new WeakMap<object, unknown>();
+
+// Follow a bundled Reference Object, keeping its siblings like dereferencing.
+function bundledNode(root: object, node: any): any {
+  const seen = new Set<object>();
+  while (typeof node?.$ref === 'string' && !seen.has(node)) {
+    seen.add(node);
+    const { $ref, ...siblings } = node;
+    const target = localTarget<object>(root, $ref);
+    node = Object.keys(siblings).length ? { ...target, ...siblings } : target;
+  }
+  return node;
+}
+
+/**
+ * Records the `allOf` default of every parameter in a dereferenced document,
+ * read from a bundled copy of the same document. A parameter the copy cannot
+ * answer for, or every parameter when there is no copy, gets no default.
+ */
+export function recordParameterDefaults(
+  doc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  bundled?: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+): void {
+  const key = (p: OpenAPIV3.ParameterObject) => `${p.in}:${p.name}`;
+  const record = (parameters: any, source: any) => {
+    const sources = new Map<string, OpenAPIV3.ParameterObject>();
+    for (const item of bundledNode(bundled, source) ?? []) {
+      const p = bundledNode(bundled, item);
+      sources.set(key(p), p);
+    }
+    for (const parameter of parameters ?? []) {
+      const p = sources.get(key(parameter));
+      const content = Object.values(p?.content ?? {})[0];
+      const schema = p?.schema ?? content?.schema;
+      recordedDefaults.set(
+        parameter,
+        schema && allOfDefault(bundled, schema as Schema),
+      );
+    }
+  };
+
+  for (const [path, pathItem] of Object.entries(doc.paths ?? {})) {
+    const source = bundledNode(bundled, bundled?.paths?.[path]);
+    for (const [field, value] of Object.entries(pathItem ?? {})) {
+      if (field === 'parameters') record(value, source?.parameters);
+      else
+        record(
+          (value as OpenAPIV3.OperationObject)?.parameters,
+          bundledNode(bundled, source?.[field])?.parameters,
+        );
+    }
+  }
+}
+
+export function parameterDefault(
+  apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  parameter: OpenAPIV3.ParameterObject,
+  schema: Schema,
+): unknown {
+  return recordedDefaults.has(parameter)
+    ? recordedDefaults.get(parameter)
+    : allOfDefault(apiDocs, schema);
+}
 
 export function dereferenceParameter(
   apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,

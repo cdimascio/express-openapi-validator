@@ -1,6 +1,10 @@
-import { decodingSchema } from './schema.traverser';
+import { decodingSchema, Schema } from './schema.traverser';
 import { OpenAPIV3, ParametersSchema, BadRequest } from '../../framework/types';
-import { dereferenceParameter, normalizeParameter } from './util';
+import {
+  dereferenceParameter,
+  normalizeParameter,
+  parameterDefault,
+} from './util';
 import Ajv from 'ajv';
 
 const PARAM_TYPE = {
@@ -99,6 +103,36 @@ function narrowedAnyOf(target, sibling) {
     }
     return { type: 'object', properties };
   }
+}
+
+// Ajv reads a default only from the immediate property schema. When there is
+// no explicit one, put the default found inside allOf on a copy, so shared
+// schemas stay untouched. A required parameter must still be sent, and path
+// parameters are always required. Cookies are validated on a copy of
+// req.cookies, so a default there would not reach the handler. deepObject has
+// its own default logic.
+function inferDefault(
+  apiDocs: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1,
+  parameter: OpenAPIV3.ParameterObject,
+  schema: OpenAPIV3.SchemaObject,
+  validation: object,
+): object {
+  if (
+    validation['default'] !== undefined ||
+    parameter.required ||
+    !['query', 'header'].includes(parameter.in) ||
+    parameter.style === 'deepObject'
+  ) {
+    return validation;
+  }
+  const inferred = parameterDefault(
+    apiDocs,
+    parameter,
+    (parameter.schema ?? schema) as Schema,
+  );
+  return inferred === undefined
+    ? validation
+    : { ...validation, default: inferred };
 }
 
 // OpenAPI 3.0 Reference Objects ignore sibling fields. In 3.1 a schema
@@ -207,7 +241,12 @@ export class ParametersSchemaParser {
       resolvedParameterSchemas[reqField].properties[name] = properties
         ? { ...schema, properties: { ...schema.properties, ...properties } }
         : schema;
-      schemas[reqField].properties[name] = parsed.validation;
+      schemas[reqField].properties[name] = inferDefault(
+        this._apiDocs,
+        parameter,
+        schema,
+        parsed.validation,
+      );
       if (parsed.constraints) {
         constraints[reqField] ??= { properties: {} };
         constraints[reqField].properties[name] = parsed.constraints;
