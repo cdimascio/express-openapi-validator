@@ -315,6 +315,40 @@ describe(packageJson.name, () => {
         }));
   }
 
+  it('should wrap numeric and boolean items from a custom query parser', async () => {
+    const parserApp = express();
+    parserApp.set('query parser', (query: string) => {
+      const parsed = Object.create(null);
+      new URLSearchParams(query).forEach((value, key) => {
+        parsed[key] = JSON.parse(value);
+      });
+      return parsed;
+    });
+    parserApp.use(OpenApiValidator.middleware({ apiSpec }));
+    const route = '/v1/default_explode/delimiters';
+    parserApp.get(route, (req, res) => {
+      res.json(req.query);
+    });
+
+    for (const [number, flag] of [[1, true], [0, false]]) {
+      const r = await request(parserApp)
+        .get(route)
+        .query({
+          spaces: number,
+          pipes: number,
+          space_flags: flag,
+          pipe_flags: flag,
+        })
+        .expect(200);
+      expect(r.body).to.deep.equal({
+        spaces: [number],
+        pipes: [number],
+        space_flags: [flag],
+        pipe_flags: [flag],
+      });
+    }
+  });
+
   for (const name of ['spaces', 'pipes']) {
     it(`should return 400 for a nested value in ${name} when explode is not set`, async () =>
       request(app)

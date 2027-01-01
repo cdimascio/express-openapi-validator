@@ -143,6 +143,20 @@ paths:
             type: array
             items:
               type: integer
+        - name: space_flags
+          in: query
+          style: spaceDelimited
+          schema:
+            type: array
+            items:
+              type: boolean
+        - name: pipe_flags
+          in: query
+          style: pipeDelimited
+          schema:
+            type: array
+            items:
+              type: boolean
         - name: space_strings
           in: query
           required: false
