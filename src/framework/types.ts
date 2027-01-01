@@ -40,6 +40,7 @@ export type SecurityHandlers = {
 export interface MultipartOpts {
   multerOpts: boolean | multer.Options;
   ajvOpts: Options;
+  validateFileContentType?: (req: OpenApiRequest) => boolean;
 }
 
 export interface Options extends ajv.Options {
