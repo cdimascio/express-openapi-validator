@@ -151,4 +151,35 @@ describe('AjvOptions', () => {
     const options = ajv.request;
     expect(options.discriminator).to.be.false;
   });
+
+  it('should pass multipleOfPrecision to every Ajv instance', () => {
+    const ajv = new AjvOptions({ ...baseOptions, multipleOfPrecision: 6 });
+    expect(ajv.request.multipleOfPrecision).to.equal(6);
+    expect(ajv.response.multipleOfPrecision).to.equal(6);
+    expect(ajv.preprocessor.multipleOfPrecision).to.equal(6);
+    expect(ajv.multipart.multipleOfPrecision).to.equal(6);
+  });
+
+  it('should leave multipleOfPrecision unset when it is null', () => {
+    const ajv = new AjvOptions({
+      ...baseOptions,
+      multipleOfPrecision: null as unknown as number,
+    });
+    expect(ajv.request).to.not.have.property('multipleOfPrecision');
+    expect(ajv.response).to.not.have.property('multipleOfPrecision');
+  });
+
+  it('should pass multipleOfPrecision 0 through to Ajv', () => {
+    const ajv = new AjvOptions({ ...baseOptions, multipleOfPrecision: 0 });
+    expect(ajv.request.multipleOfPrecision).to.equal(0);
+    expect(ajv.response.multipleOfPrecision).to.equal(0);
+  });
+
+  it('should leave multipleOfPrecision unset when not specified', () => {
+    const ajv = new AjvOptions(baseOptions);
+    expect(ajv.request).to.not.have.property('multipleOfPrecision');
+    expect(ajv.response).to.not.have.property('multipleOfPrecision');
+    expect(ajv.preprocessor).to.not.have.property('multipleOfPrecision');
+    expect(ajv.multipart).to.not.have.property('multipleOfPrecision');
+  });
 });

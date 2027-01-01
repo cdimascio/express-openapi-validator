@@ -54,6 +54,7 @@ export class AjvOptions {
       validateFormats,
       serDes,
       ajvFormats,
+      multipleOfPrecision,
     } = this.options;
     const serDesMap = {};
     for (const serDesObject of serDes) {
@@ -82,6 +83,7 @@ export class AjvOptions {
       formats,
       serDesMap,
       ajvFormats,
+      ...(multipleOfPrecision != null ? { multipleOfPrecision } : {}),
     };
 
     return options;
