@@ -315,6 +315,40 @@ describe(packageJson.name, () => {
         }));
   }
 
+  for (const name of ['spaces', 'pipes']) {
+    it(`should return 400 for a nested value in ${name} when explode is not set`, async () =>
+      request(app)
+        .get(`${app.basePath}/default_explode/delimiters?${name}%5Bx%5D=1`)
+        .expect(400)
+        .then((r) => {
+          expect(r.body.errors[0].path).to.equal(`/query/${name}`);
+          expect(r.body.errors[0].message).to.equal('must be array');
+        }));
+  }
+
+  for (const [name, separator] of [
+    ['space_strings', '%20'],
+    ['pipe_strings', '%7C'],
+  ]) {
+    it(`should return 400 for an unencoded comma in ${name}`, async () =>
+      request(app)
+        .get(`${app.basePath}/default_explode/delimiters?${name}=a,b`)
+        .expect(400)
+        .then((r) => {
+          expect(r.body.errors[0].message).to.contain('must be url encoded');
+        }));
+
+    it(`should keep an encoded comma inside an item of ${name}`, async () =>
+      request(app)
+        .get(
+          `${app.basePath}/default_explode/delimiters?${name}=a%2Cb${separator}c`,
+        )
+        .expect(200)
+        .then((r) => {
+          expect(r.body.query[name]).to.deep.equal(['a,b', 'c']);
+        }));
+  }
+
   it('should not split pipeDelimited array query params when explode is true', async () =>
     request(app)
       .get(`${app.basePath}/default_explode/delimiters?exploded=a%7Cb`)
