@@ -141,25 +141,15 @@ export class SchemaPreprocessor {
       roots.push(schema);
     }
 
-    // Headers are documentation-only here. Use a separate index so walking
-    // their schemas cannot affect body projections or enable codecs.
-    let headerSchemas: SchemaIndex;
-    const cleanHeaders = (headers: OpenAPIV3.ResponseObject['headers']) => {
-      for (const name in headers) {
-        if (!Object.prototype.hasOwnProperty.call(headers, name)) continue;
-        const header = headers[name];
-        if ('$ref' in header) continue;
-        headerSchemas ??= new SchemaIndex(this.apiDoc, this.is31);
-        removeParameterExamples(header, headerSchemas);
-      }
-    };
-    // Clean reusable definitions in place without replacing references.
-    if (components?.headers) cleanHeaders(components.headers);
-    if (components?.parameters) {
-      for (const parameter of Object.values(components.parameters)) {
-        if (!('$ref' in parameter)) removeParameterExamples(parameter);
-      }
-    }
+    if (components?.headers)
+      components.headers = mapChanged(components.headers, cleanParameter);
+    if (components?.parameters)
+      components.parameters = mapChanged(components.parameters, cleanParameter);
+
+    if (components?.responses)
+      components.responses = mapChanged(components.responses, (response) =>
+        '$ref' in response ? response : cleanHeaders(response),
+      );
 
     const collectContent = (
       content: OpenAPIV3.RequestBodyObject['content'],
@@ -167,11 +157,13 @@ export class SchemaPreprocessor {
     ) => {
       for (const type in content) {
         if (!Object.prototype.hasOwnProperty.call(content, type)) continue;
-        const media = content[type];
+        let media = content[type];
         removeExamples(media);
         if (media?.encoding) {
-          for (const encoding of Object.values(media.encoding)) {
-            if (encoding.headers) cleanHeaders(encoding.headers);
+          const encoding = mapChanged(media.encoding, cleanHeaders);
+          if (encoding !== media.encoding) {
+            media = { ...media, encoding };
+            content[type] = media;
           }
         }
         if (!media?.schema) continue;
@@ -198,25 +190,32 @@ export class SchemaPreprocessor {
           );
           collectContent(op.requestBody?.content, true);
         }
-        for (const [code, response] of Object.entries(op.responses ?? {})) {
+        const responses = op.responses;
+        for (const [code, response] of Object.entries(responses ?? {})) {
+          // Extensions contain arbitrary data, even when a key is named headers.
+          if (code.startsWith('x-')) continue;
           const resolved = this.resolve<OpenAPIV3.ResponseObject>(response);
           if (!resolved) continue;
-          op.responses[code] = resolved;
-          if (resolved.headers) cleanHeaders(resolved.headers);
+          const cleaned = cleanHeaders(resolved);
+          if (cleaned !== resolved && op.responses === responses)
+            op.responses = { ...responses };
+          op.responses[code] = cleaned;
           collectContent(resolved.content);
         }
-        for (const parameter of op.parameters ?? []) {
+        const params = op.parameters;
+        for (let i = 0; i < (params?.length ?? 0); i++) {
+          const parameter = cleanParameter(params[i]);
+          if (parameter !== params[i]) {
+            if (op.parameters === params) op.parameters = params.slice();
+            op.parameters[i] = parameter;
+          }
           parameters.push(parameter);
           if ('$ref' in parameter) continue;
-          removeParameterExamples(parameter);
           // Parameter decoding handles references independently.
           const schema = parameter.schema;
           if (schema && !('$ref' in schema)) roots.push(schema);
         }
       }
-    }
-    if (headerSchemas) {
-      for (const schema of headerSchemas.nodes) removeExamples(schema);
     }
     for (const [name, schema] of aliases)
       schemas[name] = schema as OpenAPIV3.SchemaObject;
@@ -369,19 +368,45 @@ function removeExamples(value: { example?: unknown; examples?: unknown }) {
   if ('examples' in value) delete value.examples;
 }
 
-function removeParameterExamples(
-  parameter: OpenAPIV3.ParameterObject | OpenAPIV3.HeaderObject,
-  headerSchemas?: SchemaIndex,
-) {
-  removeExamples(parameter);
-  headerSchemas?.add(parameter.schema, undefined, false);
-  if (!parameter.content) return;
-  for (const type in parameter.content) {
-    if (!Object.prototype.hasOwnProperty.call(parameter.content, type)) continue;
-    const media = parameter.content[type];
-    removeExamples(media);
-    headerSchemas?.add(media.schema, undefined, false);
+// Header and parameter objects can also be used as enum/default data.
+// Copy only changed containers and leave header schemas entirely alone.
+function mapChanged<T>(entries: Record<string, T>, clean: (value: T) => T) {
+  let result = entries;
+  for (const key in entries) {
+    if (!Object.prototype.hasOwnProperty.call(entries, key)) continue;
+    const value = entries[key];
+    const cleaned = clean(value);
+    if (cleaned === value) continue;
+    if (result === entries) result = { ...entries };
+    result[key] = cleaned;
   }
+  return result;
+}
+
+function cleanHeaders<
+  T extends OpenAPIV3.EncodingObject | OpenAPIV3.ResponseObject,
+>(value: T): T {
+  if (!value.headers) return value;
+  const headers = mapChanged(value.headers, cleanParameter);
+  return headers === value.headers ? value : { ...value, headers };
+}
+
+function cleanParameter<T extends Parameter | OpenAPIV3.HeaderObject>(
+  value: T,
+): T {
+  if ('$ref' in value) return value;
+  const result = withoutExamples(value as T & OpenAPIV3.HeaderObject);
+  if (!value.content) return result;
+  const content = mapChanged(value.content, withoutExamples);
+  return content === value.content ? result : { ...result, content };
+}
+
+function withoutExamples<T extends { example?: unknown; examples?: unknown }>(
+  value: T,
+): T {
+  if (!('example' in value || 'examples' in value)) return value;
+  const { example, examples, ...rest } = value;
+  return rest as T;
 }
 
 function inheritParameters(

@@ -176,13 +176,17 @@ for (const openapi of ['3.0.3', '3.1.0']) {
         for (const value of [parameters.Filter, headers.examples]) {
           const media = value.content['application/json'];
           expect(media).not.to.have.property('examples');
-          expect(media.schema.properties.example).not.to.have.property(
-            'example',
-          );
         }
+        expect(
+          parameters.Filter.content['application/json'].schema.properties
+            .example,
+        ).not.to.have.property('example');
+        expect(
+          headers.examples.content['application/json'].schema,
+        ).to.deep.equal(schema());
         const resultSchema = reusable.Result.schema;
         expect(resultSchema.properties).to.deep.equal({
-          example: { type: 'string' },
+          example: { type: 'string', example: 'a' },
           examples: { type: 'string' },
         });
         expect(resultSchema.default).to.deep.equal({
@@ -218,7 +222,80 @@ for (const openapi of ['3.0.3', '3.1.0']) {
         { serDesMap: {} },
         undefined,
       ).preProcess();
-      expect(header).to.deep.equal({ schema: { type: 'string' } });
+      expect(
+        post.requestBody.content['multipart/form-data'].encoding.file.headers[
+          'X-File'
+        ],
+      ).to.deep.equal({
+        schema: { type: 'string', example: 'text' },
+      });
+      expect(header.example).to.equal('text');
+    });
+
+    it('leaves arbitrary response extensions untouched', () => {
+      const metadata = {
+        headers: {
+          'X-Text': 'value',
+          'X-Object': { example: 'mine', examples: [1] },
+        },
+        content: { custom: { example: 42 } },
+      };
+      const responses = { 200: { description: 'OK' }, 'x-meta': metadata };
+      const doc = {
+        openapi,
+        info: { title: 'Extensions', version: '1' },
+        paths: { '/': { get: { responses } } },
+      };
+      const expected = cloneDeep(metadata);
+      const { apiDoc, apiDocRes } = new SchemaPreprocessor(
+        doc as unknown as OpenAPIV3.DocumentV3,
+        { serDesMap: {} },
+        {},
+      ).preProcess();
+      for (const result of [apiDoc, apiDocRes]) {
+        expect(result.paths['/'].get.responses['x-meta']).to.deep.equal(
+          expected,
+        );
+      }
+    });
+
+    it('preserves response enum values shared with header documentation', async () => {
+      const shared = { type: 'string', example: 'mine' };
+      const header = { schema: shared, example: 'text' };
+      const media = { schema: { type: 'string' }, example: 'media' };
+      const other = { description: 'shared', headers: { 'X-Test': header } };
+      const values = [shared, header, media, other];
+      const response = {
+        description: 'OK',
+        headers: {
+          'X-Test': header,
+          'X-Other': { content: { 'text/plain': media } },
+        },
+        content: {
+          'application/json': {
+            schema: { type: 'object', enum: values },
+          },
+        },
+      };
+      const apiSpec = {
+        openapi,
+        info: { title: 'Aliases', version: '1' },
+        paths: { '/': { get: { responses: { 200: response, 201: other } } } },
+      };
+      const replies = cloneDeep(values);
+      const app = express();
+      app.use(
+        middleware({
+          apiSpec: apiSpec as OpenAPIV3.DocumentV3,
+          validateResponses: true,
+        }),
+      );
+      app.get('/', (req, res) => {
+        res.json(replies.shift());
+      });
+      const client = request(app);
+      for (const expected of [...replies])
+        await client.get('/').expect(200, expected);
     });
 
     it('validates responses when examples reuse an id (#931)', async () => {
