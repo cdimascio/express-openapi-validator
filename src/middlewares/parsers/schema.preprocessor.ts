@@ -222,53 +222,187 @@ export class SchemaPreprocessor {
     return { roots, bodies, parameters };
   }
 
+  private inferSharedDiscriminatorProperty(
+    alternatives: Schema[],
+  ): string | undefined {
+    if (alternatives.length < 2) return undefined;
+    let shared: string | undefined;
+    for (const branch of alternatives) {
+      if (!branch || typeof branch !== 'object' || !('$ref' in branch)) {
+        return undefined;
+      }
+      const resolved = this.resolve<Schema>(branch);
+      if (
+        !resolved ||
+        resolved.$ref ||
+        resolved.allOf ||
+        !(resolved.oneOf || resolved.anyOf) ||
+        !resolved.discriminator?.propertyName
+      ) {
+        return undefined;
+      }
+      if (shared === undefined) {
+        shared = resolved.discriminator.propertyName;
+      } else if (shared !== resolved.discriminator.propertyName) {
+        return undefined;
+      }
+    }
+    return shared;
+  }
+
+  private collectDiscriminatorEntries(
+    target: Schema,
+    propertyName: string,
+    visited = new Set<Schema>(),
+  ): {
+    keys: string[];
+    ref: string;
+    leafBranch: OpenAPIV3.ReferenceObject;
+    buildWire: (leaf: Schema) => Schema;
+    parentProperties: Record<string, Schema>[];
+  }[] {
+    if (visited.has(target)) return [];
+    const nextVisited = new Set(visited);
+    nextVisited.add(target);
+
+    const unionKey = target.oneOf ? 'oneOf' : 'anyOf';
+    const alternatives = target[unionKey];
+    if (!alternatives) return [];
+
+    const mapping = target.discriminator?.mapping ?? {};
+    const entries: {
+      keys: string[];
+      ref: string;
+      leafBranch: OpenAPIV3.ReferenceObject;
+      buildWire: (leaf: Schema) => Schema;
+      parentProperties: Record<string, Schema>[];
+    }[] = [];
+
+    for (const branch of alternatives) {
+      if (!branch || typeof branch !== 'object' || !('$ref' in branch))
+        continue;
+      const ref = branch.$ref.split('/components/schemas/')[1];
+      const explicitKeys = Object.keys(mapping).filter(
+        (key) => mapping[key] === branch.$ref || (ref && mapping[key] === ref),
+      );
+
+      if (!explicitKeys.length) {
+        const resolvedBranch = this.resolve<Schema>(branch);
+        if (
+          resolvedBranch &&
+          !nextVisited.has(resolvedBranch) &&
+          !resolvedBranch.$ref &&
+          !resolvedBranch.allOf &&
+          (resolvedBranch.oneOf || resolvedBranch.anyOf) &&
+          resolvedBranch.discriminator?.propertyName === propertyName
+        ) {
+          const subEntries = this.collectDiscriminatorEntries(
+            resolvedBranch,
+            propertyName,
+            nextVisited,
+          );
+          for (const sub of subEntries) {
+            entries.push({
+              keys: sub.keys,
+              ref: sub.ref,
+              leafBranch: sub.leafBranch,
+              buildWire: (leaf) => ({
+                ...target,
+                [unionKey]: [sub.buildWire(leaf)],
+              }),
+              parentProperties: target.properties
+                ? [target.properties, ...sub.parentProperties]
+                : sub.parentProperties,
+            });
+          }
+          continue;
+        }
+      }
+
+      const keys = explicitKeys.length ? explicitKeys : ref ? [ref] : [];
+      if (!keys.length) continue;
+      entries.push({
+        keys,
+        ref,
+        leafBranch: branch as OpenAPIV3.ReferenceObject,
+        buildWire: (leaf) => ({ ...target, [unionKey]: [leaf] }),
+        parentProperties: target.properties ? [target.properties] : [],
+      });
+    }
+    return entries;
+  }
+
   private processDiscriminator(schema: Schema) {
     if (schema['_discriminator']) return;
     const target =
       schema.$ref && !schema.$id ? this.resolve<Schema>(schema) : schema;
     // The legacy walker did not dispatch through an allOf. Keep these
     // schemas on the ordinary Ajv path, including its default behavior.
-    if (!target?.discriminator?.propertyName || target.$ref || target.allOf)
-      return;
-    const { oneOf, anyOf, discriminator } = target;
-    const alternatives = oneOf ?? anyOf;
+    if (!target || target.$ref || target.allOf) return;
+    const alternatives = target.oneOf ?? target.anyOf;
     if (!alternatives) return;
+    const explicitProperty = target.discriminator?.propertyName;
+    const propertyName =
+      explicitProperty ?? this.inferSharedDiscriminatorProperty(alternatives);
+    if (!propertyName) return;
+
+    const entries = this.collectDiscriminatorEntries(target, propertyName);
+    if (!entries.length) return;
+
+    if (!explicitProperty) {
+      const seenOptions = new Set<string>();
+      for (const entry of entries) {
+        for (const key of entry.keys) {
+          if (seenOptions.has(key)) return;
+          seenOptions.add(key);
+        }
+      }
+    }
 
     const options: { option: string; ref: string }[] = [];
     const validators = Object.create(null);
-    for (const branch of alternatives) {
-      if (!branch || typeof branch !== 'object' || !('$ref' in branch))
-        continue;
-      const ref = branch.$ref.split('/components/schemas/')[1];
-      const mapping = discriminator.mapping ?? {};
-      const keys = Object.keys(mapping).filter(
-        (key) => mapping[key] === branch.$ref,
-      );
-      if (!keys.length && ref) keys.push(ref);
-      if (!keys.length) continue;
+    for (const entry of entries) {
       // The first referenced branch historically inherited the parent
       // property transforms. Preserve that policy independently of which
       // parent assertions must hold (all of them, for every branch).
       const selected =
-        !options.length && target.properties
-          ? { allOf: [branch, { properties: target.properties }] }
-          : { allOf: [branch] };
-      let wire: Schema = { ...target, [oneOf ? 'oneOf' : 'anyOf']: [branch] };
+        !options.length && entry.parentProperties.length
+          ? {
+              allOf: [
+                entry.leafBranch,
+                ...entry.parentProperties.map((properties) => ({ properties })),
+              ],
+            }
+          : { allOf: [entry.leafBranch] };
+      let wire: Schema = entry.buildWire(entry.leafBranch);
       if (target !== schema) {
         const { $ref, allOf = [], ...siblings } = schema;
         wire = { ...siblings, allOf: [wire, ...allOf] };
       }
       const validate = this.checkSelection(selected, wire);
-      for (const option of keys) {
-        options.push({ option, ref });
+      for (const option of entry.keys) {
+        options.push({ option, ref: entry.ref });
         validators[option] = validate;
       }
     }
     if (options.length) {
       Object.defineProperty(schema, '_discriminator', {
-        value: { validators, options, property: discriminator.propertyName },
+        value: { validators, options, property: propertyName },
       });
     }
+  }
+
+  private isPureUnion(node: Schema): boolean {
+    const union = node.oneOf ? 'oneOf' : node.anyOf ? 'anyOf' : null;
+    if (!union) return false;
+    if (
+      !Object.keys(node).every(
+        (key) => key === 'discriminator' || key === union,
+      )
+    )
+      return false;
+    const branch = node[union]?.[0];
+    return !branch || '$ref' in branch || this.isPureUnion(branch);
   }
 
   // Defaults can satisfy a parent requirement or violate a parent limit.
@@ -276,11 +410,7 @@ export class SchemaPreprocessor {
   // from nested alternatives: a rejected branch could still contribute one.
   private checkSelection(selected: Schema, wire: Schema) {
     const transform = this.validator().compile(selected);
-    const union = wire.oneOf ? 'oneOf' : 'anyOf';
-    if (
-      Object.keys(wire).every((key) => key === 'discriminator' || key === union)
-    )
-      return transform;
+    if (this.isPureUnion(wire)) return transform;
 
     // Without converters the normal selected validator already produces
     // wire data. Avoid compiling or executing an extra validator.
