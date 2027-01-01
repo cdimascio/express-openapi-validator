@@ -27,6 +27,7 @@ import {
   decodingSchema,
   needsOriginalValues,
   requiresContainer,
+  scopedLocalSchema,
 } from './parsers/schema.traverser';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
@@ -135,7 +136,7 @@ export class RequestValidator {
       (reqSchema.requestBody as OpenAPIV3.RequestBodyObject)?.required === true;
     const binary = metadata?.format === 'binary';
     const structured = !binary && Object.keys(body).length > 0;
-    const referencedObjects = this.referencedObjects(metadata, encoding);
+    const referencedObjects = this.referencedObjects(body, encoding);
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
     const { parameters, resolvedParameterSchemas, constraints, contents } =
       schemaParser.parse(path, reqSchema.parameters);
@@ -352,24 +353,30 @@ export class RequestValidator {
   // Find the fields that reference an object and are sent as JSON, which is the
   // default for objects. Leave referenced arrays alone: with coerceTypes: 'array'
   // their text can be a valid item. Resolve once while compiling an operation,
-  // never per request.
+  // never per request. Start from the original body schema, since a merged
+  // decoding schema may have lost the resource of a referenced property.
   private referencedObjects(
-    metadata: Schema,
+    body: BodySchema,
     encoding: BodySelection['encoding'],
-  ): Set<string> {
+  ): Set<string> | undefined {
+    const is31 = this.apiDoc.openapi.startsWith('3.1.');
+    const root = scopedLocalSchema(this.apiDoc, body as Schema, is31);
     const names = new Set<string>();
-    for (const [key, schema] of Object.entries(metadata?.properties ?? {})) {
+    for (const [key, schema] of Object.entries(root?.schema.properties ?? {})) {
       if (!schema?.$ref) continue;
-      const json = jsonContent.test(
-        encoding?.[key]?.contentType ?? 'application/json',
-      );
-      if (json && decodingSchema(this.apiDoc, schema).type === 'object')
-        names.add(key);
+      if (!allowsJson(encoding?.[key]?.contentType ?? 'application/json'))
+        continue;
+      const target = scopedLocalSchema(root.resource, schema, is31);
+      if (target?.schema.type === 'object') names.add(key);
     }
-    return names;
+    return names.size ? names : undefined;
   }
 
-  private multipartNested(req, metadata, referencedObjects: Set<string>) {
+  private multipartNested(
+    req,
+    metadata,
+    referencedObjects: Set<string> | undefined,
+  ) {
     if (!req.body) {
       return;
     }
@@ -385,7 +392,7 @@ export class RequestValidator {
           // NOOP
         }
       } else if (
-        referencedObjects.has(key) &&
+        referencedObjects?.has(key) &&
         typeof value === 'string' &&
         jsonObject.test(value)
       ) {
@@ -455,8 +462,16 @@ export class RequestValidator {
   }
 }
 
-// An encoding can list several media types or use a wildcard.
-const jsonContent = /[/+]json\b|(application|\*)\/\*/i;
+const jsonMediaType = /^(\*\/\*|application\/\*|[^/]+\/([^/]+\+)?json)$/;
+
+// An encoding can list several media types or use a wildcard. Remove quoted
+// parameter values before splitting the list, since they can hold a comma.
+function allowsJson(contentType: string): boolean {
+  return contentType
+    .replace(/"(\\.|[^"\\])*"?/g, '')
+    .split(',')
+    .some((type) => jsonMediaType.test(ContentType.fromString(type).mediaType));
+}
 
 // Other text, except null, never holds an object, so do not try to parse it.
 const jsonObject = /^\s*(\{|null\s*$)/;

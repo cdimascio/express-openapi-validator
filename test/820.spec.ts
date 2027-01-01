@@ -1,5 +1,7 @@
 import { expect } from 'chai';
+import * as express from 'express';
 import * as request from 'supertest';
+import { middleware } from '../src';
 import { createApp } from './common/app';
 import { AppWithServer } from './common/app.common';
 import { OpenAPIV3, ValidateRequestOpts } from '../src/framework/types';
@@ -219,6 +221,124 @@ describe('#820 - multipart fields that reference a schema', () => {
     ]) {
       const r = await upload(coercing).field('inlineTags', text).expect(200);
       expect(r.body.inlineTags).to.deep.equal([item]);
+    }
+  });
+
+  // Send the text {} to a single operation.
+  const send = async (apiSpec: object, field: string) => {
+    const target = express();
+    target.use(middleware({ apiSpec: apiSpec as OpenAPIV3.DocumentV3_1 }));
+    target.post('/', (req, res) => {
+      res.json(req.body);
+    });
+    target.use((err, req, res, next) => {
+      res.status(err.status ?? 500).json({ message: err.message });
+    });
+    return request(target).post('/').field(field, '{}');
+  };
+
+  const document = (schema: object, encoding = {}, schemas = {}) => ({
+    openapi: '3.1.0',
+    info: { title: 'multipart references', version: '1.0.0', summary: 'Test' },
+    components: { schemas },
+    paths: {
+      '/': {
+        post: {
+          requestBody: {
+            content: { 'multipart/form-data': { schema, encoding } },
+          },
+          responses: { 200: { description: 'ok' } },
+        },
+      },
+    },
+  });
+
+  describe('in an OpenAPI 3.1 schema with an $id', () => {
+    // The same pointers name other types at the root of the document.
+    const components = {
+      schemas: { Text: { type: 'string' }, Data: { type: 'object' } },
+    };
+    const swapped = { Text: { type: 'object' }, Data: { type: 'string' } };
+    const body = {
+      $id: 'https://example.org/upload',
+      type: 'object',
+      components,
+      properties: {
+        text: ref('Text'),
+        data: ref('Data'),
+      },
+    };
+    const cases = {
+      inline: document(body, {}, swapped),
+      referenced: document(ref('Upload'), {}, { ...swapped, Upload: body }),
+    };
+
+    for (const [name, apiSpec] of Object.entries(cases)) {
+      it(`should resolve the fields in the scope of the body (${name})`, async () => {
+        const text = await send(apiSpec, 'text');
+        expect(text.body).to.deep.equal({ text: '{}' });
+        const data = await send(apiSpec, 'data');
+        expect(data.body).to.deep.equal({ data: {} });
+      });
+    }
+
+    it('should keep a field if its reference crosses into another scope', async () => {
+      const Nested = {
+        $id: 'https://example.org/nested',
+        components: {
+          schemas: { Text: { type: 'string' }, Alias: ref('Text') },
+        },
+      };
+      const apiSpec = document(
+        {
+          type: 'object',
+          properties: { alias: ref('Nested/components/schemas/Alias') },
+        },
+        {},
+        { ...swapped, Nested },
+      );
+      const r = await send(apiSpec, 'alias');
+      expect(r.body).to.deep.equal({ alias: '{}' });
+    });
+  });
+
+  describe('encoding contentType', () => {
+    const decoded = async (contentType: string) => {
+      const apiSpec = document(
+        { type: 'object', properties: { data: ref('Data') } },
+        { data: { contentType } },
+        { Data: { type: 'object' } },
+      );
+      const r = await send(apiSpec, 'data');
+      if (r.status === 200) expect(r.body).to.deep.equal({ data: {} });
+      else expect(r.body.message).to.equal('request/body/data must be object');
+      return r.status === 200;
+    };
+
+    for (const contentType of [
+      'application/json',
+      'Application/JSON; charset=utf-8',
+      'application/vnd.acme.v1+json; profile="a,b;c"; charset=utf-8',
+      'text/plain; profile="a,b", application/json',
+      'application/*',
+      '*/*',
+    ]) {
+      it(`should decode JSON for ${contentType}`, async () => {
+        expect(await decoded(contentType)).to.equal(true);
+      });
+    }
+
+    for (const contentType of [
+      'application/json-seq',
+      'application/vnd.acme+json-seq',
+      'text/plain; profile="application/json"',
+      'text/plain; profile="a, application/json"',
+      'text/plain; profile="a\\", application/json"',
+      'text/*',
+    ]) {
+      it(`should not decode JSON for ${contentType}`, async () => {
+        expect(await decoded(contentType)).to.equal(false);
+      });
     }
   });
 });
