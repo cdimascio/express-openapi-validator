@@ -401,13 +401,18 @@ export class RequestParameterMutator {
      * filter=foo%20bar%20baz
      */
     const field = REQUEST_FIELDS[$in];
-    if (req[field]?.[name]) {
-      const value = req[field][name];
-      // e.g. an array, or an object from ids[x]=1: left for schema validation
-      if (typeof value !== 'string') return;
+    const value = req[field]?.[name];
+    if (typeof value === 'string' && value.length > 0) {
       req[field][name] =
         (delimiter === ',' && this.splitRawValue(rawValue, value)) ||
         value.split(delimiter);
+    } else if (
+      (Number.isFinite(value) || typeof value === 'boolean') &&
+      $in === 'query' &&
+      (delimiter === '|' || delimiter === ' ')
+    ) {
+      // Custom query parsers can return a single typed item, including 0 or false.
+      req[field][name] = [value];
     }
   }
 
