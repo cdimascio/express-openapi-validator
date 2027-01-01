@@ -23,9 +23,11 @@ import {
 import { BodySchemaParser, BodySelection } from './parsers/body.parse';
 import { RequestParameterMutator } from './parsers/req.parameter.mutator';
 import {
+  Schema,
   decodingSchema,
   needsOriginalValues,
   requiresContainer,
+  scopedLocalSchema,
 } from './parsers/schema.traverser';
 import { ParametersSchemaParser } from './parsers/schema.parse';
 import {
@@ -104,7 +106,7 @@ export class RequestValidator {
     const contentType = ContentType.from(req);
     const key = parser.parse(path, contentType);
     const middleware = compileOnce(this.middlewareCache, key, () =>
-      this.buildMiddleware(path, reqSchema, key.schema),
+      this.buildMiddleware(path, reqSchema, key),
     );
     return middleware(req, res, next, contentType);
   }
@@ -126,7 +128,7 @@ export class RequestValidator {
   private buildMiddleware(
     path: string,
     reqSchema: OperationObject,
-    body: BodySchema,
+    { schema: body, encoding }: BodySelection,
   ) {
     const apiDoc = this.apiDoc;
     const metadata = decodingSchema(apiDoc, body);
@@ -134,6 +136,7 @@ export class RequestValidator {
       (reqSchema.requestBody as OpenAPIV3.RequestBodyObject)?.required === true;
     const binary = metadata?.format === 'binary';
     const structured = !binary && Object.keys(body).length > 0;
+    const referencedObjects = this.referencedObjects(body, encoding);
     const schemaParser = new ParametersSchemaParser(this.ajv, apiDoc);
     const { parameters, resolvedParameterSchemas, constraints, contents } =
       schemaParser.parse(path, reqSchema.parameters);
@@ -252,7 +255,7 @@ export class RequestValidator {
       if (contentType.mediaType === 'multipart/form-data') {
         // make req.body {}
         req.body ??= {};
-        this.multipartNested(req, metadata);
+        this.multipartNested(req, metadata, referencedObjects);
       }
 
       // HACK for express 5, Restore the original descriptor
@@ -347,7 +350,33 @@ export class RequestValidator {
     };
   }
 
-  private multipartNested(req, metadata) {
+  // Find the fields that reference an object and are sent as JSON, which is the
+  // default for objects. Leave referenced arrays alone: with coerceTypes: 'array'
+  // their text can be a valid item. Resolve once while compiling an operation,
+  // never per request. Start from the original body schema, since a merged
+  // decoding schema may have lost the resource of a referenced property.
+  private referencedObjects(
+    body: BodySchema,
+    encoding: BodySelection['encoding'],
+  ): Set<string> | undefined {
+    const is31 = this.apiDoc.openapi.startsWith('3.1.');
+    const root = scopedLocalSchema(this.apiDoc, body as Schema, is31);
+    const names = new Set<string>();
+    for (const [key, schema] of Object.entries(root?.schema.properties ?? {})) {
+      if (!schema?.$ref) continue;
+      if (!allowsJson(encoding?.[key]?.contentType ?? 'application/json'))
+        continue;
+      const target = scopedLocalSchema(root.resource, schema, is31);
+      if (target?.schema.type === 'object') names.add(key);
+    }
+    return names.size ? names : undefined;
+  }
+
+  private multipartNested(
+    req,
+    metadata,
+    referencedObjects: Set<string> | undefined,
+  ) {
     if (!req.body) {
       return;
     }
@@ -357,6 +386,16 @@ export class RequestValidator {
       // TODO: Add support for oneOf, anyOf, allOf as the body schema
       const type = metadata?.properties?.[key]?.type;
       if (['array', 'object'].includes(type)) {
+        try {
+          req.body[key] = JSON.parse(value);
+        } catch (e) {
+          // NOOP
+        }
+      } else if (
+        referencedObjects?.has(key) &&
+        typeof value === 'string' &&
+        jsonObject.test(value)
+      ) {
         try {
           req.body[key] = JSON.parse(value);
         } catch (e) {
@@ -422,6 +461,20 @@ export class RequestValidator {
     }
   }
 }
+
+const jsonMediaType = /^(\*\/\*|application\/\*|[^/]+\/([^/]+\+)?json)$/;
+
+// An encoding can list several media types or use a wildcard. Remove quoted
+// parameter values before splitting the list, since they can hold a comma.
+function allowsJson(contentType: string): boolean {
+  return contentType
+    .replace(/"(\\.|[^"\\])*"?/g, '')
+    .split(',')
+    .some((type) => jsonMediaType.test(ContentType.fromString(type).mediaType));
+}
+
+// Other text, except null, never holds an object, so do not try to parse it.
+const jsonObject = /^\s*(\{|null\s*$)/;
 
 // Match the normal Ajv wrapper error, including its /body instance path.
 const missingBodyError = {

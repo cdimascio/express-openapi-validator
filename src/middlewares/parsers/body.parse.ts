@@ -7,6 +7,7 @@ import {
 
 export interface BodySelection {
   schema: BodySchema;
+  encoding?: OpenAPIV3.MediaTypeObject['encoding'];
 }
 
 interface Declaration extends BodySelection {
@@ -32,7 +33,11 @@ export class BodySchemaParser {
     for (const [type, media] of Object.entries(body.content)) {
       const ct = ContentType.fromString(type);
       const name = ct.normalize();
-      const entry = { schema: media.schema ?? {}, order: order++ };
+      const entry = {
+        schema: media.schema ?? {},
+        encoding: media.encoding,
+        order: order++,
+      };
       // Normalization can collapse multiple declarations. The first wins.
       if (!this.exact.has(name)) this.exact.set(name, entry);
       if (ct.parameters.charset === 'utf-8') {
