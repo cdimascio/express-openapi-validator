@@ -6,7 +6,7 @@ import * as middlewares from './middlewares';
 import { Application, Response, NextFunction, Router } from 'express';
 import { pathToRegexp } from 'path-to-regexp';
 import { OpenApiContext, routeMatch } from './framework/openapi.context';
-import { Spec, toExpressParams } from './framework/openapi.spec.loader';
+import { Spec } from './framework/openapi.spec.loader';
 import {
   NormalizedOpenApiValidatorOpts,
   OpenApiValidatorOpts,
@@ -322,10 +322,7 @@ export class OpenApiValidator {
     caseSensitive = false,
   ): Promise<Router> {
     const router = express.Router({ mergeParams: true });
-    const basePathMatchers = new Map<
-      string,
-      { expressBasePath: string; regexp: RegExp }
-    >();
+    const basePathMatchers = new Map<string, RegExp>();
 
     this.installPathParams(router, context);
 
@@ -345,22 +342,22 @@ export class OpenApiValidator {
           if (expressRoute.indexOf(baseUrl) === 0) {
             path = expressRoute.substring(baseUrl.length);
           } else if (routeBasePath.includes('{')) {
-            let matcher = basePathMatchers.get(routeBasePath);
-            if (!matcher) {
-              const expressBasePath = toExpressParams(routeBasePath);
-              matcher = {
-                expressBasePath,
-                regexp: pathToRegexp(expressBasePath, {
+            const routeSegments = expressRoute.split('/').filter(Boolean);
+            const mountSegmentCount = baseUrl.split('/').filter(Boolean).length;
+            if (mountSegmentCount <= routeSegments.length) {
+              const expressBasePath = `/${routeSegments
+                .slice(0, mountSegmentCount)
+                .join('/')}`;
+              let matcher = basePathMatchers.get(expressBasePath);
+              if (!matcher) {
+                matcher = pathToRegexp(expressBasePath, {
                   sensitive: caseSensitive,
-                }).regexp,
-              };
-              basePathMatchers.set(routeBasePath, matcher);
-            }
-            if (
-              matcher.regexp.test(baseUrl) &&
-              expressRoute.startsWith(matcher.expressBasePath)
-            ) {
-              path = expressRoute.substring(matcher.expressBasePath.length);
+                }).regexp;
+                basePathMatchers.set(expressBasePath, matcher);
+              }
+              if (matcher.test(baseUrl)) {
+                path = `/${routeSegments.slice(mountSegmentCount).join('/')}`;
+              }
             }
           }
         }

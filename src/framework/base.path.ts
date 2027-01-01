@@ -73,10 +73,10 @@ export class BasePath {
     // Keep variables without an enum as {name} templates so any value matches.
     for (const [key, value] of Object.entries(this.variables)) {
       if (value.enum.length === 0) {
-        filteredExpressPath = filteredExpressPath.replace(
-          new RegExp(`:"${key}"`, 'g'),
-          `\\{${key}\\}`,
-        );
+        const token = `:"${key}"`;
+        filteredExpressPath = filteredExpressPath
+          .split(token)
+          .join(`\\{${key}\\}`);
       }
     }
     const toPath = compile(filteredExpressPath);
