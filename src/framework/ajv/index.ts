@@ -14,6 +14,14 @@ type Document = OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
 // after a transformation, need to hold back transformed values. Keep the
 // assignments on this request's validation data.
 export const pendingConversions = Symbol('pendingConversions');
+export const immutableTarget = Symbol('immutableTarget');
+
+function throwWithImmutableTarget(err: unknown, target: unknown): never {
+  if (err instanceof TypeError && target && typeof target === 'object') {
+    Object.defineProperty(err, immutableTarget, { value: target });
+  }
+  throw err;
+}
 
 interface Conversion {
   context: DataValidationCxt;
@@ -449,8 +457,9 @@ function createAjv(
         compile: (sch: SerDesSchema, p, it) => {
           const validate: DataValidateFunction = (data, ctx) => {
             if (typeof data === 'string') return true;
+            let serialized;
             try {
-              ctx.parentData[ctx.parentDataProperty] = sch.serialize(data);
+              serialized = sch.serialize(data);
             } catch (e) {
               validate.errors = [
                 {
@@ -462,6 +471,11 @@ function createAjv(
                 },
               ];
               return false;
+            }
+            try {
+              ctx.parentData[ctx.parentDataProperty] = serialized;
+            } catch (e) {
+              throwWithImmutableTarget(e, ctx.parentData);
             }
 
             return true;
@@ -479,8 +493,12 @@ function createAjv(
         if (sch) {
           const validate: DataValidateFunction = (data, ctx) => {
             if (options.removeAdditional == true || options.removeAdditional == "all" || options.removeAdditional == "failing") {
-              // Remove readonly properties in request
-              delete ctx.parentData[ctx.parentDataProperty];
+              // Remove writeOnly properties in response
+              try {
+                delete ctx.parentData[ctx.parentDataProperty];
+              } catch (e) {
+                throwWithImmutableTarget(e, ctx.parentData);
+              }
               return true;
             }
             else {

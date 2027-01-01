@@ -3,7 +3,7 @@ import Ajv, { ValidateFunction, Options } from 'ajv';
 import mung from '../framework/modded.express.mung';
 import { routeMatch } from '../framework/openapi.context';
 import { Compilation, compileOnce } from './validator.cache';
-import { compileWrapper, createValidationAjv } from '../framework/ajv';
+import { compileWrapper, createValidationAjv, immutableTarget } from '../framework/ajv';
 import {
   augmentAjvErrors,
   ajvErrorsToValidatorError,
@@ -123,7 +123,7 @@ export class ResponseValidator {
     statusCode,
     path,
     accepts, // optional
-  }: ValidateResult): void {
+  }: ValidateResult): object | void {
     const status = statusCode ?? 'default';
     const statusXX = status.toString()[0] + 'XX';
     let svalidator;
@@ -194,9 +194,75 @@ export class ResponseValidator {
       // Do nothing. Move on and validate response
     }
 
-    const valid = validator({
-      response: body,
-    });
+    let validatedBody = body;
+    let valid: boolean;
+    let cloned = false;
+    const immutableTargets = new Set<object>();
+    const immutablePrototypes = new Set<object>();
+
+    // Sloppy-mode Ajv options (`removeAdditional`, `coerceTypes`) silently skip
+    // frozen properties instead of throwing, so clone immutable inputs up front
+    // when those options are enabled.
+    if (
+      (this.ajvBody.opts.removeAdditional || this.ajvBody.opts.coerceTypes) &&
+      containsImmutableObject(
+        validatedBody,
+        new WeakSet(),
+        immutablePrototypes,
+        immutableTargets,
+        true,
+      )
+    ) {
+      validatedBody = cloneMutable(
+        validatedBody,
+        new WeakMap(),
+        immutableTargets,
+        immutablePrototypes,
+      ) as object;
+      cloned = true;
+    }
+
+    while (true) {
+      try {
+        valid = validator({
+          response: validatedBody,
+        });
+        break;
+      } catch (err) {
+        if (!(err instanceof TypeError)) throw err;
+        const target = (err as TypeError & { [immutableTarget]?: object })[
+          immutableTarget
+        ];
+        if (target) {
+          if (immutableTargets.has(target)) throw err;
+          immutableTargets.add(target);
+          const proto = Object.getPrototypeOf(target);
+          if (
+            proto &&
+            proto !== Object.prototype &&
+            proto !== Array.prototype
+          ) {
+            immutablePrototypes.add(proto);
+          }
+        } else if (
+          cloned ||
+          !containsImmutableObject(
+            validatedBody,
+            new WeakSet(),
+            immutablePrototypes,
+          )
+        ) {
+          throw err;
+        }
+        validatedBody = cloneMutable(
+          validatedBody,
+          new WeakMap(),
+          immutableTargets,
+          immutablePrototypes,
+        ) as object;
+        cloned = true;
+      }
+    }
 
     if (!valid) {
       const errors = augmentAjvErrors(validator.errors);
@@ -208,6 +274,10 @@ export class ResponseValidator {
         errors: ajvErrorsToValidatorError(500, errors).errors,
         message: message,
       });
+    }
+
+    if (cloned) {
+      return validatedBody;
     }
   }
 
@@ -321,4 +391,209 @@ export class ResponseValidator {
       mediaTypeParsed.subtype === 'json' || mediaTypeParsed.suffix === 'json'
     );
   }
+}
+
+function isBuiltInOrOpaque(val: object): boolean {
+  return (
+    val instanceof Date ||
+    val instanceof RegExp ||
+    val instanceof Map ||
+    val instanceof Set ||
+    val instanceof Promise ||
+    val instanceof WeakMap ||
+    val instanceof WeakSet ||
+    ArrayBuffer.isView(val) ||
+    val instanceof ArrayBuffer ||
+    val instanceof Error
+  );
+}
+
+function isPlainOrArray(val: object): boolean {
+  if (Array.isArray(val)) return true;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function containsImmutableObject(
+  value: unknown,
+  seen = new WeakSet<object>(),
+  immutablePrototypes?: Set<object>,
+  immutableTargets?: Set<object>,
+  isRoot = false,
+): boolean {
+  if (value === null || typeof value !== 'object') return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (isBuiltInOrOpaque(value)) return false;
+  const plainOrArray = isPlainOrArray(value);
+  if (!Object.isExtensible(value) || Object.isFrozen(value)) {
+    if (!plainOrArray && isRoot) immutableTargets?.add(value);
+    return true;
+  }
+
+  const keys = plainOrArray ? Reflect.ownKeys(value) : Object.keys(value);
+  const record = value as Record<PropertyKey, unknown>;
+  for (const key of keys) {
+    if (Array.isArray(value) && key === 'length') continue;
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (!desc) continue;
+    if ('value' in desc) {
+      if (desc.writable === false || desc.configurable === false) {
+        if (!plainOrArray && isRoot) immutableTargets?.add(value);
+        return true;
+      }
+      if (containsImmutableObject(desc.value, seen, immutablePrototypes)) {
+        return true;
+      }
+    } else {
+      if (!desc.set) {
+        if (!plainOrArray && isRoot) immutableTargets?.add(value);
+        return true;
+      }
+      if (
+        desc.get &&
+        containsImmutableObject(record[key], seen, immutablePrototypes)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  if (!plainOrArray) {
+    let proto = Object.getPrototypeOf(value);
+    while (proto && proto !== Object.prototype && proto !== Array.prototype) {
+      if (!Object.isExtensible(proto) || Object.isFrozen(proto)) {
+        immutablePrototypes?.add(proto);
+        return true;
+      }
+      for (const key of Object.getOwnPropertyNames(proto)) {
+        if (key === 'constructor') continue;
+        const desc = Object.getOwnPropertyDescriptor(proto, key);
+        if (
+          desc &&
+          'value' in desc &&
+          typeof desc.value !== 'function' &&
+          (desc.writable === false || desc.configurable === false)
+        ) {
+          immutablePrototypes?.add(proto);
+          return true;
+        }
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+  }
+
+  return false;
+}
+
+function copyMutableProps(
+  source: object,
+  target: object,
+  keys: PropertyKey[],
+  seen: WeakMap<object, unknown>,
+  immutableTargets: Set<object>,
+  immutablePrototypes: Set<object>,
+  skipFunctions: boolean,
+  receiver: object = source,
+  forceNonEnumerable = false,
+): void {
+  const record = receiver as Record<PropertyKey, unknown>;
+  for (const key of keys) {
+    if (Array.isArray(source) && key === 'length') continue;
+    if (Object.prototype.hasOwnProperty.call(target, key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(source, key);
+    if (!desc) continue;
+    if (skipFunctions && 'value' in desc && typeof desc.value === 'function') {
+      continue;
+    }
+    if ('value' in desc || desc.get) {
+      Object.defineProperty(target, key, {
+        value: cloneMutable(
+          'value' in desc && receiver === source ? desc.value : record[key],
+          seen,
+          immutableTargets,
+          immutablePrototypes,
+        ),
+        writable: true,
+        enumerable: forceNonEnumerable ? false : desc.enumerable,
+        configurable: true,
+      });
+    }
+  }
+}
+
+function cloneMutable(
+  value: unknown,
+  seen = new WeakMap<object, unknown>(),
+  immutableTargets = new Set<object>(),
+  immutablePrototypes = new Set<object>(),
+): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  if (isBuiltInOrOpaque(value)) return value;
+
+  const proto = Object.getPrototypeOf(value);
+  const plainOrArray = isPlainOrArray(value);
+  const includeInherited =
+    immutableTargets.has(value) || (!!proto && immutablePrototypes.has(proto));
+
+  if (!plainOrArray && !includeInherited) {
+    // Preserve custom class instances (e.g. Symbol keys or #private fields)
+    // when they were not themselves the failing mutation target.
+    return value;
+  }
+
+  const copy = Array.isArray(value)
+    ? new Array(value.length)
+    : Object.create(proto);
+  seen.set(value, copy);
+
+  copyMutableProps(
+    value,
+    copy,
+    Reflect.ownKeys(value),
+    seen,
+    immutableTargets,
+    immutablePrototypes,
+    false,
+  );
+
+  if (includeInherited) {
+    let curProto = proto;
+    while (
+      curProto &&
+      curProto !== Object.prototype &&
+      curProto !== Array.prototype
+    ) {
+      copyMutableProps(
+        curProto,
+        copy,
+        Object.keys(curProto),
+        seen,
+        immutableTargets,
+        immutablePrototypes,
+        true,
+        value,
+      );
+      const getterKeys = Object.getOwnPropertyNames(curProto).filter((k) => {
+        if (k === 'constructor') return false;
+        const d = Object.getOwnPropertyDescriptor(curProto, k);
+        return Boolean(d?.get && !d.set);
+      });
+      copyMutableProps(
+        curProto,
+        copy,
+        getterKeys,
+        seen,
+        immutableTargets,
+        immutablePrototypes,
+        true,
+        value,
+        true,
+      );
+      curProto = Object.getPrototypeOf(curProto);
+    }
+  }
+
+  return copy;
 }
