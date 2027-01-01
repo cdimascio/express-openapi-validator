@@ -23,13 +23,14 @@ function appFor(
   version: string,
   contentType: string,
   opts: Partial<OpenApiValidatorOpts> = {},
+  encodingOptions: Partial<OpenAPIV3.EncodingObject> = {},
 ) {
   const body: OpenAPIV3.RequestBodyObject = {
     content: {
       'multipart/form-data': {
         schema,
         encoding: {
-          avatar: { contentType },
+          avatar: { contentType, ...encodingOptions },
           photos: { contentType: 'image/*' },
         },
       },
@@ -196,6 +197,68 @@ for (const version of ['3.0.3', '3.1.0']) {
         fs.rmSync(dest, { recursive: true, force: true });
       }
     });
+    it('preserves inherited limits without mutating the options', async () => {
+      const fileUploader = Object.freeze(
+        Object.create({
+          get limits() {
+            return { fileSize: 5 };
+          },
+        }),
+      );
+      const app = appFor(version, 'image/jpeg', { fileUploader });
+      await request(app)
+        .post('/upload')
+        .attach('avatar', Buffer.from('ok'), {
+          filename: 'avatar.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(200, ['image/jpeg']);
+      await request(app)
+        .post('/upload')
+        .attach('avatar', file, {
+          filename: 'avatar.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(413);
+      expect(
+        Object.prototype.hasOwnProperty.call(fileUploader, 'fileFilter'),
+      ).to.equal(false);
+    });
+    it('preserves a non-enumerable storage destination', async () => {
+      const dest = fs.mkdtempSync(path.join(os.tmpdir(), 'eov-693-'));
+      try {
+        const fileUploader = Object.defineProperty({}, 'dest', { value: dest });
+        const app = appFor(version, 'image/jpeg', { fileUploader });
+        await request(app)
+          .post('/upload')
+          .attach('avatar', file, {
+            filename: 'avatar.jpg',
+            contentType: 'image/jpeg',
+          })
+          .expect(200, ['image/jpeg']);
+        expect(fs.readdirSync(dest)).to.have.lengthOf(1);
+      } finally {
+        fs.rmSync(dest, { recursive: true, force: true });
+      }
+    });
+    for (const encodingOptions of [
+      { style: 'form' },
+      { explode: false },
+      { allowReserved: false },
+      { explode: true },
+      { allowReserved: true },
+    ]) {
+      it(`respects encoding precedence with ${JSON.stringify(encodingOptions)}`, async () => {
+        const app = appFor(version, 'image/jpeg', {}, encodingOptions);
+        await request(app)
+          .post('/upload')
+          .attach('avatar', file, {
+            filename: 'avatar.png',
+            contentType: 'image/png',
+          })
+          .expect(version === '3.1.0' ? 200 : 400);
+      });
+    }
     it('does not validate when request validation is disabled', async () => {
       const app = appFor(version, 'image/jpeg', { validateRequests: false });
       await request(app)

@@ -19,36 +19,51 @@ export function multipart(
   options: MultipartOpts,
 ): OpenApiRequestHandler {
   const multerOpts = options.multerOpts as MulterOptions;
-  const customFileFilter = multerOpts.fileFilter;
-  const mult = multer(
-    options.validateFileContentType
-      ? {
-          ...multerOpts,
-          fileFilter: (req: OpenApiRequest, file, cb) => {
-            if (options.validateFileContentType(req)) {
-              const schema = routeMatch(req)?.schema;
-              const requestBody = schema?.requestBody as OpenAPIV3.RequestBodyObject;
-              const encoding =
-                requestBody?.content?.['multipart/form-data']?.encoding;
-              const contentType =
-                encoding && Object.prototype.hasOwnProperty.call(encoding, file.fieldname)
-                  ? encoding[file.fieldname]?.contentType
-                  : undefined;
-              if (contentType && !matchesMediaType(contentType, file.mimetype)) {
-                return cb(
-                  new BadRequest({
-                    path: req.path,
-                    message: `multipart field '${file.fieldname}' must have Content-Type ${contentType}`,
-                  }),
-                );
-              }
-            }
-            if (customFileFilter) return customFileFilter(req, file, cb);
-            cb(null, true);
-          },
-        } as MulterOptions
-      : options.multerOpts,
-  );
+  const validateFileContentType = options.validateFileContentType;
+  const is31 = apiDoc.openapi.startsWith('3.1.');
+  let uploadOptions = options.multerOpts;
+  if (validateFileContentType) {
+    const customFileFilter = multerOpts.fileFilter;
+    const fileFilter: MulterOptions['fileFilter'] = (req: OpenApiRequest, file, cb) => {
+      if (validateFileContentType(req)) {
+        const schema = routeMatch(req)?.schema;
+        const requestBody = schema?.requestBody as OpenAPIV3.RequestBodyObject;
+        const encoding = requestBody?.content?.['multipart/form-data']?.encoding;
+        const partEncoding =
+          encoding && Object.prototype.hasOwnProperty.call(encoding, file.fieldname)
+            ? encoding[file.fieldname]
+            : undefined;
+        // In OpenAPI 3.1, explicitly defined serialization options take
+        // precedence over contentType, even when a boolean option is false.
+        const ignoreContentType =
+          is31 &&
+          partEncoding &&
+          (partEncoding.style !== undefined ||
+            partEncoding.explode !== undefined ||
+            partEncoding.allowReserved !== undefined);
+        const contentType = ignoreContentType ? undefined : partEncoding?.contentType;
+        if (contentType && !matchesMediaType(contentType, file.mimetype)) {
+          return cb(
+            new BadRequest({
+              path: req.path,
+              message: `multipart field '${file.fieldname}' must have Content-Type ${contentType}`,
+            }),
+          );
+        }
+      }
+      if (customFileFilter) return customFileFilter(req, file, cb);
+      cb(null, true);
+    };
+    // Multer reads options during construction. Forward those reads to the
+    // original object (including inherited/accessor properties), while
+    // overriding only fileFilter without mutating even frozen options.
+    const originalOptions = Object(multerOpts);
+    uploadOptions = new Proxy({} as MulterOptions, {
+      get: (_target, key) =>
+        key === 'fileFilter' ? fileFilter : Reflect.get(originalOptions, key),
+    });
+  }
+  const mult = multer(uploadOptions);
   const Ajv = createRequestAjv(apiDoc, { ...options.ajvOpts });
   return async (req, res, next) => {
     // TODO check that format: binary (for upload) else do not use multer.any()
