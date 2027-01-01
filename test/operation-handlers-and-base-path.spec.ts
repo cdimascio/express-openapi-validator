@@ -46,10 +46,10 @@ function appWithOperationHandler(
   return app;
 }
 
-describe('PR #1343 second review regressions', () => {
+describe('OpenApiValidator.installOperationHandlers', () => {
   for (const openapi of versions) {
-    describe(`OpenAPI ${openapi}`, () => {
-      it('resolves partial, extending, and full templated mounts for default and non-default values', async () => {
+    describe(`OpenAPI ${openapi} templated mounts`, () => {
+      it('resolves a mount covering only part of the templated server path', async () => {
         for (const version of ['v1', 'v2']) {
           const partial = appWithOperationHandler(
             openapi,
@@ -60,7 +60,11 @@ describe('PR #1343 second review regressions', () => {
           await request(partial)
             .get(`/api/${version}/store/ping`)
             .expect(200, { handled: true });
+        }
+      });
 
+      it('resolves a mount extending from the server path into the operation path', async () => {
+        for (const version of ['v1', 'v2']) {
           const extending = appWithOperationHandler(
             openapi,
             '/api/{version}',
@@ -70,7 +74,11 @@ describe('PR #1343 second review regressions', () => {
           await request(extending)
             .get(`/api/${version}/store/ping`)
             .expect(200, { handled: true });
+        }
+      });
 
+      it('resolves a full templated server path mount', async () => {
+        for (const version of ['v1', 'v2']) {
           const full = appWithOperationHandler(
             openapi,
             '/api/{version}/store',
@@ -144,6 +152,26 @@ describe('PR #1343 second review regressions', () => {
         await request(app).get('/static/ping').expect(200, { handled: true });
       });
 
+      it('matches the /api segment boundary and rejects /apix', async () => {
+        const app = appWithOperationHandler(
+          openapi,
+          '/api/{version}',
+          '/store/ping',
+          '/api',
+        );
+        await request(app)
+          .get('/api/v1/store/ping')
+          .expect(200, { handled: true });
+
+        const lookalike = appWithOperationHandler(
+          openapi,
+          '/api/{version}',
+          '/store/ping',
+          '/apix',
+        );
+        await request(lookalike).get('/apix/v1/store/ping').expect(404);
+      });
+
       it('enforces an enum when an unconstrained dotted host variable has a similar name', async () => {
         const app = express();
         app.use(
@@ -185,7 +213,9 @@ describe('PR #1343 second review regressions', () => {
       });
     });
   }
+});
 
+describe('BasePath.all', () => {
   it('does not replace api_version while substituting the exact api.version token', () => {
     const basePath = new BasePath({
       url: 'https://{api.version}.example.com/api/{api_version}/mirror/{api_version}',
