@@ -349,6 +349,36 @@ describe(packageJson.name, () => {
     }
   });
 
+  it('should reject non-finite numbers from a custom query parser', async () => {
+    const parserApp = express();
+    parserApp.set('query parser', (query: string) => {
+      const parsed = Object.create(null);
+      new URLSearchParams(query).forEach((value, key) => {
+        parsed[key] = Number(value);
+      });
+      return parsed;
+    });
+    parserApp.use(OpenApiValidator.middleware({ apiSpec }));
+    const route = '/v1/default_explode/delimiters';
+    parserApp.get(route, (req, res) => {
+      res.json(req.query);
+    });
+
+    parserApp.use((err, req, res, next) => {
+      res.status(err.status || 500).json(err.errors);
+    });
+
+    for (const name of ['space_values', 'pipe_values']) {
+      for (const value of ['1e400', '-1e400', 'abc']) {
+        const r = await request(parserApp)
+          .get(route)
+          .query({ [name]: value })
+          .expect(400);
+        expect(r.body[0].path).to.equal(`/query/${name}`);
+      }
+    }
+  });
+
   for (const name of ['spaces', 'pipes']) {
     it(`should return 400 for a nested value in ${name} when explode is not set`, async () =>
       request(app)

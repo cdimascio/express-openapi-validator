@@ -407,7 +407,7 @@ export class RequestParameterMutator {
         (delimiter === ',' && this.splitRawValue(rawValue, value)) ||
         value.split(delimiter);
     } else if (
-      (typeof value === 'number' || typeof value === 'boolean') &&
+      (Number.isFinite(value) || typeof value === 'boolean') &&
       $in === 'query' &&
       (delimiter === '|' || delimiter === ' ')
     ) {

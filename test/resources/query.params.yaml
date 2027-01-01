@@ -143,6 +143,18 @@ paths:
             type: array
             items:
               type: integer
+        - name: space_values
+          in: query
+          style: spaceDelimited
+          schema:
+            type: array
+            items: {}
+        - name: pipe_values
+          in: query
+          style: pipeDelimited
+          schema:
+            type: array
+            items: {}
         - name: space_flags
           in: query
           style: spaceDelimited
