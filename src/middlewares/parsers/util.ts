@@ -67,7 +67,9 @@ function applyParameterExplode(param: OpenAPIV3.ParameterObject) {
     if (param.in === 'path') {
       param.explode = false;
     } else if (param.in === 'query') {
-      param.explode = true;
+      // These styles join an array into one value unless explode is set.
+      param.explode =
+        param.style !== 'spaceDelimited' && param.style !== 'pipeDelimited';
     } else if (param.in === 'header') {
       param.explode = false;
     }

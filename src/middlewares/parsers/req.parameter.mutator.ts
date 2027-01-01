@@ -157,7 +157,13 @@ export class RequestParameterMutator {
         !parameter.explode
       ) {
         //} && !!parameter.explode) {
-        this.validateReservedCharacters(name, rawQuery, true);
+        // a comma is no delimiter for spaceDelimited and pipeDelimited
+        const delimiter = ARRAY_DELIMITER[style];
+        this.validateReservedCharacters(
+          name,
+          rawQuery,
+          delimiter === undefined || delimiter === ',',
+        );
       }
 
       if (parameter.content) {
@@ -396,8 +402,9 @@ export class RequestParameterMutator {
      */
     const field = REQUEST_FIELDS[$in];
     if (req[field]?.[name]) {
-      if (Array.isArray(req[field][name])) return;
-      const value: string = req[field][name];
+      const value = req[field][name];
+      // e.g. an array, or an object from ids[x]=1: left for schema validation
+      if (typeof value !== 'string') return;
       req[field][name] =
         (delimiter === ',' && this.splitRawValue(rawValue, value)) ||
         value.split(delimiter);

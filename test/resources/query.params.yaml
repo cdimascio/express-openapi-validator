@@ -124,6 +124,53 @@ paths:
       responses:
         '200':
           description: success
+  /default_explode/delimiters:
+    get:
+      parameters:
+        - name: spaces
+          in: query
+          required: false
+          style: spaceDelimited
+          schema:
+            type: array
+            items:
+              type: integer
+        - name: pipes
+          in: query
+          required: false
+          style: pipeDelimited
+          schema:
+            type: array
+            items:
+              type: integer
+        - name: space_strings
+          in: query
+          required: false
+          style: spaceDelimited
+          schema:
+            type: array
+            items:
+              type: string
+        - name: pipe_strings
+          in: query
+          required: false
+          style: pipeDelimited
+          schema:
+            type: array
+            items:
+              type: string
+        - name: exploded
+          in: query
+          required: false
+          style: pipeDelimited
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: success
   /no_explode/required:
     get:
       parameters:
