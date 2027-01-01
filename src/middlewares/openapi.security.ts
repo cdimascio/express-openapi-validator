@@ -298,10 +298,17 @@ class AuthValidator {
     }
     // Without `cookie-parser` middleware, e.g. when `express-session` reads the
     // cookie itself, only the raw header is available
-    return (req.headers.cookie ?? '').split(';').some((cookie) => {
-      const [key, value] = cookie.split('=', 2);
-      return key.trim() === name && !!value?.trim();
-    });
+    const header = req.headers.cookie;
+    if (!header) return false;
+
+    for (const cookie of header.split(';')) {
+      const eq = cookie.indexOf('=');
+      if (eq === -1 || cookie.slice(0, eq).trim() !== name) continue;
+      // Like `cookie-parser`, use the first match and ignore surrounding quotes
+      const value = cookie.slice(eq + 1).trim();
+      return value !== '' && value !== '""';
+    }
+    return false;
   }
 }
 
