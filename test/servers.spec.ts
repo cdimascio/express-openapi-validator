@@ -1,8 +1,10 @@
 import * as path from 'path';
+import * as express from 'express';
 import * as request from 'supertest';
 import { createApp } from './common/app';
 import * as packageJson from '../package.json';
 import { AppWithServer } from './common/app.common';
+import { middleware } from '../src';
 
 describe(packageJson.name, () => {
   let app: AppWithServer;
@@ -212,4 +214,147 @@ describe(`${packageJson.name} server variables without enum`, () => {
 
   it('should validate server variables with an empty default and no enum', async () =>
     request(app).get('/api/nodefault/staging/ping').expect(400));
+});
+
+describe(`${packageJson.name} templated server regressions`, () => {
+  it('should resolve mounted operationHandlers for templated server prefixes', async () => {
+    for (const mountPath of ['/api/v1', '/api/v2']) {
+      const app = express();
+      app.use(
+        mountPath,
+        middleware({
+          apiSpec: {
+            openapi: '3.0.3',
+            info: { version: '1.0.0', title: 'test' },
+            servers: [
+              {
+                url: '/api/{version}',
+                variables: { version: { default: 'v1' } },
+              },
+            ],
+            paths: {
+              '/ping': {
+                get: {
+                  operationId: 'ping',
+                  responses: { '200': { description: 'response' } },
+                },
+              },
+            },
+          },
+          operationHandlers: {
+            basePath: '.',
+            resolver: () => (_req, res) => {
+              res.json({ mountPath });
+            },
+          },
+        }),
+      );
+      app.use((err, _req, res, _next) => {
+        res.status(err.status || 500).json({ message: err.message });
+      });
+
+      await request(app)
+        .get(`${mountPath}/ping`)
+        .expect(200, { mountPath });
+    }
+  });
+
+  it('should respect Express case sensitive routing for templated server base paths', async () => {
+    const app = express();
+    app.enable('case sensitive routing');
+    app.use(
+      middleware({
+        apiSpec: {
+          openapi: '3.0.3',
+          info: { version: '1.0.0', title: 'test' },
+          servers: [
+            {
+              url: '/api/{version}',
+              variables: { version: { default: 'v1' } },
+            },
+          ],
+          paths: {
+            '/ping': {
+              get: {
+                responses: { '200': { description: 'response' } },
+              },
+            },
+          },
+        },
+      }),
+    );
+    app.get('/API/v1/ping', (_req, res) => {
+      res.json({ route: 'unrelated' });
+    });
+    app.get('/api/v1/ping', (_req, res) => {
+      res.json({ route: 'openapi' });
+    });
+    app.use((err, _req, res, _next) => {
+      res.status(err.status || 500).json({ message: err.message });
+    });
+
+    await request(app).get('/API/v1/ping').expect(200, { route: 'unrelated' });
+    await request(app).get('/api/v1/ping').expect(200, { route: 'openapi' });
+    await request(app)
+      .get('/api/v1/missing')
+      .expect(404)
+      .expect((res) => {
+        if (res.body.message !== 'not found') {
+          throw new Error(`Expected validator 404, got ${JSON.stringify(res.body)}`);
+        }
+      });
+  });
+
+  it('should support adjacent server variables without path-to-regexp errors', async () => {
+    const app = express();
+    app.use(
+      middleware({
+        apiSpec: {
+          openapi: '3.0.3',
+          info: { version: '1.0.0', title: 'test' },
+          servers: [
+            {
+              url: '/api/{major}{minor}',
+              variables: {
+                major: { default: '1' },
+                minor: { default: '2' },
+              },
+            },
+          ],
+          paths: {
+            '/ping': {
+              get: {
+                parameters: [
+                  {
+                    name: 'id',
+                    in: 'query',
+                    required: true,
+                    schema: { type: 'number' },
+                  },
+                ],
+                responses: { '200': { description: 'response' } },
+              },
+            },
+          },
+        },
+      }),
+    );
+    app.get('/api/12/ping', (_req, res) => {
+      res.json({ ok: true });
+    });
+    app.use((err, _req, res, _next) => {
+      res.status(err.status || 500).json({ message: err.message });
+    });
+
+    await request(app).get('/api/12/ping').expect(400);
+    await request(app).get('/api/12/ping').query({ id: 1 }).expect(200, { ok: true });
+    await request(app)
+      .get('/api/12/missing')
+      .expect(404)
+      .expect((res) => {
+        if (res.body.message !== 'not found') {
+          throw new Error(`Expected validator 404, got ${JSON.stringify(res.body)}`);
+        }
+      });
+  });
 });

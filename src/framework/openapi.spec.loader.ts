@@ -83,12 +83,19 @@ export function toExpressParams(path: string, pathParams: string[] = []): string
     ) {
       continue;
     }
-    addText(path.slice(textStart, match.index));
-    tokens.push(
-      param
-        ? { type: 'param', name: param }
-        : { type: 'wildcard', name: wildcard ?? rawWildcard },
-    );
+    const precedingText = path.slice(textStart, match.index);
+    addText(precedingText);
+    const prev = tokens[tokens.length - 1];
+    // path-to-regexp v8 rejects adjacent params with no separator text.
+    if (param && !precedingText && prev?.type === 'param') {
+      prev.name = `${prev.name}_${param}`;
+    } else {
+      tokens.push(
+        param
+          ? { type: 'param', name: param }
+          : { type: 'wildcard', name: wildcard ?? rawWildcard },
+      );
+    }
     textStart = match.index + found.length;
   }
   addText(path.slice(textStart));

@@ -25,7 +25,10 @@ export class OpenApiContext {
   // Serial numbers can repeat across separately installed copies of the library.
   public readonly requestMetadata = new WeakSet<OpenApiRequestMetadata>();
   private readonly basePaths: string[];
-  private readonly basePathMatchers: Array<(path: string) => boolean>;
+  private readonly staticBasePaths: string[] = [];
+  private readonly templatedBasePaths: string[] = [];
+  private templatedMatchersCaseInsensitive: RegExp[] = null;
+  private templatedMatchersCaseSensitive: RegExp[] = null;
   private readonly ignorePaths: RegExp | Function;
 
   constructor(
@@ -36,16 +39,13 @@ export class OpenApiContext {
   ) {
     this.apiDoc = spec.apiDoc;
     this.basePaths = spec.basePaths;
-    this.basePathMatchers = spec.basePaths.map((bp) => {
-      if (!bp.includes('{')) {
-        return (path: string) => path.startsWith(bp);
+    for (const bp of spec.basePaths) {
+      if (bp.includes('{')) {
+        this.templatedBasePaths.push(toExpressParams(bp.replace(/\/$/, '')));
+      } else {
+        this.staticBasePaths.push(bp);
       }
-      const { regexp } = pathToRegexp(
-        toExpressParams(bp.replace(/\/$/, '')),
-        { end: false },
-      );
-      return (path: string) => regexp.test(path);
-    });
+    }
     this.routes = spec.routes;
     this.ignorePaths = ignorePaths;
     this.ignoreUndocumented = ignoreUndocumented;
@@ -62,13 +62,37 @@ export class OpenApiContext {
     this.requestMetadata.add(match);
   }
 
-  public isManagedRoute(path: string): boolean {
-    for (const matches of this.basePathMatchers) {
-      if (matches(path) && !this.shouldIgnoreRoute(path)) {
+  public isManagedRoute(path: string, caseSensitive = false): boolean {
+    for (const bp of this.staticBasePaths) {
+      if (path.startsWith(bp) && !this.shouldIgnoreRoute(path)) {
         return true;
       }
     }
+    if (this.templatedBasePaths.length > 0) {
+      for (const regexp of this.getTemplatedMatchers(caseSensitive)) {
+        if (regexp.test(path) && !this.shouldIgnoreRoute(path)) {
+          return true;
+        }
+      }
+    }
     return false;
+  }
+
+  private getTemplatedMatchers(caseSensitive: boolean): RegExp[] {
+    if (caseSensitive) {
+      if (!this.templatedMatchersCaseSensitive) {
+        this.templatedMatchersCaseSensitive = this.templatedBasePaths.map(
+          (bp) => pathToRegexp(bp, { end: false, sensitive: true }).regexp,
+        );
+      }
+      return this.templatedMatchersCaseSensitive;
+    }
+    if (!this.templatedMatchersCaseInsensitive) {
+      this.templatedMatchersCaseInsensitive = this.templatedBasePaths.map(
+        (bp) => pathToRegexp(bp, { end: false, sensitive: false }).regexp,
+      );
+    }
+    return this.templatedMatchersCaseInsensitive;
   }
 
   public shouldIgnoreRoute(path: string) {
