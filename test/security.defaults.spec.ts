@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as express from 'express';
 import { expect } from 'chai';
 import * as request from 'supertest';
+import * as OpenApiValidator from '../src';
 import { createApp } from './common/app';
 import { AppWithServer } from './common/app.common';
 
@@ -107,4 +108,57 @@ describe('security.defaults', () => {
       })
       .expect(401);
   });
+});
+
+describe('security.defaults without cookie-parser', () => {
+  let app: express.Express;
+
+  before(() => {
+    // Without cookie-parser, req.cookies and req.signedCookies are undefined
+    app = express();
+    app.use(
+      OpenApiValidator.middleware({
+        apiSpec: path.join('test', 'resources', 'security.yaml'),
+      }),
+    );
+    app.get('/v1/cookie_auth', (req, res) => {
+      res.json({ logged_in: true });
+    });
+    app.use((err, req, res, next) => {
+      res.status(err.status ?? 500).json({ message: err.message });
+    });
+  });
+
+  for (const [description, cookie] of [
+    ['the cookie is present', 'theme=dark; JSESSIONID=dwdwdwdwd=='],
+    ['the value starts with an equals sign', 'JSESSIONID==abc'],
+    ['the value is quoted', 'JSESSIONID="abc"'],
+    ['the first of two cookies has a value', 'JSESSIONID=abc; JSESSIONID='],
+  ]) {
+    it(`should return 200 if ${description}`, async () =>
+      request(app).get('/v1/cookie_auth').set('Cookie', cookie).expect(200));
+  }
+
+  for (const [description, cookie] of [
+    ['there are no cookies', undefined],
+    [
+      'only similar cookies are present',
+      'XJSESSIONID=a; JSESSIONIDX=b; c=JSESSIONID',
+    ],
+    ['the cookie is empty', 'JSESSIONID=; theme=dark'],
+    ['the cookie is an empty quoted string', 'JSESSIONID=""'],
+    ['the first of two cookies is empty', 'JSESSIONID=; JSESSIONID=abc'],
+    ['the cookie has no equals sign', 'JSESSIONID'],
+  ]) {
+    it(`should return 401 if ${description}`, async () =>
+      request(app)
+        .get('/v1/cookie_auth')
+        .set(cookie ? { Cookie: cookie } : {})
+        .expect(401)
+        .then((r) => {
+          expect(r.body)
+            .to.have.property('message')
+            .that.equals("cookie 'JSESSIONID' required");
+        }));
+  }
 });
