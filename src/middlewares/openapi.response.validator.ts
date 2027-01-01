@@ -28,7 +28,6 @@ interface ValidateResult {
   accepts: string[];
 }
 export class ResponseValidator {
-  private readonly responseMaps = new WeakSet<ValidateFunction>();
   private ajvBody: Ajv;
   private spec: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1;
   private readonly validatorsCache = new Map<
@@ -124,7 +123,7 @@ export class ResponseValidator {
     statusCode,
     path,
     accepts, // optional
-  }: ValidateResult): object | void {
+  }: ValidateResult): void {
     const status = statusCode ?? 'default';
     const statusXX = status.toString()[0] + 'XX';
     let svalidator;
@@ -195,21 +194,9 @@ export class ResponseValidator {
       // Do nothing. Move on and validate response
     }
 
-    // JSON omits undefined object fields. Keep the original body intact and
-    // send the validated copy so response serializers still take effect.
-    let copy: object;
-    if (this.responseMaps.has(validator) && typeof body === 'object') {
-      const prototype = Object.getPrototypeOf(body);
-      if (prototype === Object.prototype || prototype === null) {
-        for (const key of Object.keys(body)) {
-          if (body[key] === undefined) {
-            if (!copy) copy = { ...body };
-            delete copy[key];
-          }
-        }
-      }
-    }
-    const valid = validator({ response: copy ?? body });
+    const valid = validator({
+      response: body,
+    });
 
     if (!valid) {
       const errors = augmentAjvErrors(validator.errors);
@@ -222,7 +209,6 @@ export class ResponseValidator {
         message: message,
       });
     }
-    return copy;
   }
 
   /**
@@ -312,10 +298,6 @@ export class ResponseValidator {
       for (const contentType of Object.keys(contentTypeSchemas)) {
         const schema = contentTypeSchemas[contentType];
         const validator = compileWrapper(this.ajvBody, schema, this.spec);
-        const additional = schema.properties.response?.additionalProperties;
-        if (additional && typeof additional === 'object') {
-          this.responseMaps.add(validator);
-        }
         validators[code] = {
           ...validators[code],
           [contentType]: validator,

@@ -31,7 +31,7 @@ describe(packageJson.name, () => {
       v._validate({ validators, body, statusCode: 200, path: '/map', accepts: [] });
 
     const body = { name: 'Alice', missing: undefined };
-    expect(validate(body)).to.deep.equal({ name: 'Alice' });
+    expect(() => validate(body)).not.to.throw();
     expect(body).to.have.own.property('missing');
     expect(() => validate({ missing: undefined, invalid: 42 })).to.throw();
     expect(() => validate({ invalid: null })).to.throw();

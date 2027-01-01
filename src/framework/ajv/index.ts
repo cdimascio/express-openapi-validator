@@ -175,6 +175,35 @@ function discardFailedConversions(ajv: AjvInstance) {
   }
 }
 
+// JSON omits undefined map entries. Guard the value check in Ajv's existing
+// additionalProperties loop, keeping removals and serializers on the body
+// that Express sends, even when a non-throwing onError handles a later error.
+function skipUndefinedResponseEntries(ajv: AjvInstance) {
+  const rule = ajv.RULES.all.additionalProperties;
+  if (!rule || typeof rule === 'boolean') return;
+  const definition = rule.definition as CodeKeywordDefinition;
+  const { code } = definition;
+  definition.code = (cxt, ruleType) => {
+    if (
+      cxt.it.errSchemaPath === '#/properties/response' &&
+      typeof cxt.schema === 'object' &&
+      !cxt.schema.$ref
+    ) {
+      const { gen, data, subschema } = cxt;
+      cxt.subschema = (application, valid) => {
+        gen.if(_`${data}[${application.dataProp}] === undefined`, () => {
+          const proto = gen.const('proto', _`Object.getPrototypeOf(${data})`);
+          gen.if(_`${proto} === Object.prototype || ${proto} === null`, () =>
+            gen.code(_`continue`),
+          );
+        });
+        return subschema.call(cxt, application, valid);
+      };
+    }
+    code(cxt, ruleType);
+  };
+}
+
 interface SerDesSchema extends Partial<SerDes> {
   kind?: 'req' | 'res';
 }
@@ -392,7 +421,7 @@ function createAjv(
       },
     });
   } else {
-    // response
+    skipUndefinedResponseEntries(ajv);
     if (options.serDesMap) {
       ajv.addKeyword({
         keyword: 'x-eov-res-serdes',
