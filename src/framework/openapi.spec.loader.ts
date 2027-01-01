@@ -50,6 +50,58 @@ export const sortRoutes = (r1, r2) => {
 // Uniquely identify the Spec that is emitted
 let serial = 0;
 
+export function toExpressParams(path: string, pathParams: string[] = []): string {
+  // convert an openapi path template to a path-to-regexp route
+  // /path/{id} => /path/:id
+  // /path/{path}* => /path/*path
+  // /path/{path}(*) => /path/*path
+  // /path/*path => /path/*path
+  // /path/{file}*.json => /path/*file.json
+  // all other characters match literally. stringify escapes the ones
+  // path-to-regexp treats as syntax, e.g. ( ) * + ? ! [ ] { } :
+  // /People('{name}') => /People\(':name'\)
+  // Only complete markers can precede a literal extension. Keep the
+  // legacy optional parentheses at segment boundaries.
+  const params =
+    /(?<=\/)(?:{([^}]+)}(?:\*|\(\*\)|\(?\*\)?(?=\/|$))|\*(\w+))(?=\/|$|\.[^/{}]+(?:\/|$))|{([^}]+)}/g;
+  const tokens: Token[] = [];
+  const addText = (value: string) => {
+    if (value) tokens.push({ type: 'text', value });
+  };
+  let textStart = 0;
+  let match: RegExpExecArray | null;
+  while ((match = params.exec(path))) {
+    const [found, wildcard, rawWildcard, param] = match;
+    // A raw *file.json can also be a literal filename. Only bind it
+    // when the operation declares file and no other segment binds it.
+    if (
+      rawWildcard &&
+      path[params.lastIndex] === '.' &&
+      (!pathParams.includes(rawWildcard) ||
+        path.includes(`{${rawWildcard}}`) ||
+        path.split('/').includes(`*${rawWildcard}`))
+    ) {
+      continue;
+    }
+    const precedingText = path.slice(textStart, match.index);
+    addText(precedingText);
+    const prev = tokens[tokens.length - 1];
+    // path-to-regexp v8 rejects adjacent params with no separator text.
+    if (param && !precedingText && prev?.type === 'param') {
+      prev.name = `${prev.name}_${param}`;
+    } else {
+      tokens.push(
+        param
+          ? { type: 'param', name: param }
+          : { type: 'wildcard', name: wildcard ?? rawWildcard },
+      );
+    }
+    textStart = match.index + found.length;
+  }
+  addText(path.slice(textStart));
+  return stringify(new TokenData(tokens));
+}
+
 export class OpenApiSpecLoader {
   private readonly framework: OpenAPIFramework;
   constructor(opts: OpenAPIFrameworkArgs) {
@@ -62,7 +114,6 @@ export class OpenApiSpecLoader {
 
   private async discoverRoutes(): Promise<DiscoveredRoutes> {
     const routes: RouteMetadata[] = [];
-    const toExpressParams = this.toExpressParams;
     // const basePaths = this.framework.basePaths;
     // let apiDoc: OpenAPIV3.DocumentV3 | OpenAPIV3.DocumentV3_1 = null;
     // let basePaths: string[] = null;
@@ -116,50 +167,5 @@ export class OpenApiSpecLoader {
       routes,
       serial
     };
-  }
-
-  private toExpressParams(path: string, pathParams: string[]): string {
-    // convert an openapi path template to a path-to-regexp route
-    // /path/{id} => /path/:id
-    // /path/{path}* => /path/*path
-    // /path/{path}(*) => /path/*path
-    // /path/*path => /path/*path
-    // /path/{file}*.json => /path/*file.json
-    // all other characters match literally. stringify escapes the ones
-    // path-to-regexp treats as syntax, e.g. ( ) * + ? ! [ ] { } :
-    // /People('{name}') => /People\(':name'\)
-    // Only complete markers can precede a literal extension. Keep the
-    // legacy optional parentheses at segment boundaries.
-    const params =
-      /(?<=\/)(?:{([^}]+)}(?:\*|\(\*\)|\(?\*\)?(?=\/|$))|\*(\w+))(?=\/|$|\.[^/{}]+(?:\/|$))|{([^}]+)}/g;
-    const tokens: Token[] = [];
-    const addText = (value: string) => {
-      if (value) tokens.push({ type: 'text', value });
-    };
-    let textStart = 0;
-    let match: RegExpExecArray | null;
-    while ((match = params.exec(path))) {
-      const [found, wildcard, rawWildcard, param] = match;
-      // A raw *file.json can also be a literal filename. Only bind it
-      // when the operation declares file and no other segment binds it.
-      if (
-        rawWildcard &&
-        path[params.lastIndex] === '.' &&
-        (!pathParams.includes(rawWildcard) ||
-          path.includes(`{${rawWildcard}}`) ||
-          path.split('/').includes(`*${rawWildcard}`))
-      ) {
-        continue;
-      }
-      addText(path.slice(textStart, match.index));
-      tokens.push(
-        param
-          ? { type: 'param', name: param }
-          : { type: 'wildcard', name: wildcard ?? rawWildcard },
-      );
-      textStart = match.index + found.length;
-    }
-    addText(path.slice(textStart));
-    return stringify(new TokenData(tokens));
   }
 }

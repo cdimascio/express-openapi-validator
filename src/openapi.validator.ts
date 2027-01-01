@@ -4,6 +4,7 @@ import ono from 'ono';
 import * as express from 'express';
 import * as middlewares from './middlewares';
 import { Application, Response, NextFunction, Router } from 'express';
+import { pathToRegexp } from 'path-to-regexp';
 import { OpenApiContext, routeMatch } from './framework/openapi.context';
 import { Spec } from './framework/openapi.spec.loader';
 import {
@@ -229,7 +230,13 @@ export class OpenApiValidator {
       middlewares.push(function operationHandlersMiddleware(req, res, next) {
         if (router) return router(req, res, next);
         return pContext
-          .then(({context}) => self.installOperationHandlers(req.baseUrl, context))
+          .then(({context}) =>
+            self.installOperationHandlers(
+              req.baseUrl,
+              context,
+              !!req.app?.enabled('case sensitive routing'),
+            ),
+          )
           .then((installedRouter) => (router = installedRouter)(req, res, next))
           .catch(next);
       });
@@ -312,13 +319,18 @@ export class OpenApiValidator {
     ).validate(context.requestMetadata);
   }
 
-  async installOperationHandlers(baseUrl: string, context: OpenApiContext): Promise<Router> {
+  async installOperationHandlers(
+    baseUrl: string,
+    context: OpenApiContext,
+    caseSensitive = false,
+  ): Promise<Router> {
     const router = express.Router({ mergeParams: true });
+    const basePathMatchers = new Map<string, RegExp>();
 
     this.installPathParams(router, context);
 
     for (const route of context.routes) {
-      const { method, expressRoute } = route;
+      const { method, basePath: routeBasePath, expressRoute } = route;
 
       /**
        * This if-statement is here to "narrow" the type of options.operationHandlers
@@ -328,10 +340,30 @@ export class OpenApiValidator {
        */
       if (this.isOperationHandlerOptions(this.options.operationHandlers)) {
         const { basePath, resolver } = this.options.operationHandlers;
-        const path =
-          expressRoute.indexOf(baseUrl) === 0
-            ? expressRoute.substring(baseUrl.length)
-            : expressRoute;
+        let path = expressRoute;
+        if (baseUrl) {
+          if (expressRoute.indexOf(baseUrl) === 0) {
+            path = expressRoute.substring(baseUrl.length);
+          } else if (routeBasePath.includes('{')) {
+            const routeSegments = expressRoute.split('/').filter(Boolean);
+            const mountSegmentCount = baseUrl.split('/').filter(Boolean).length;
+            if (mountSegmentCount <= routeSegments.length) {
+              const expressBasePath = `/${routeSegments
+                .slice(0, mountSegmentCount)
+                .join('/')}`;
+              let matcher = basePathMatchers.get(expressBasePath);
+              if (!matcher) {
+                matcher = pathToRegexp(expressBasePath, {
+                  sensitive: caseSensitive,
+                }).regexp;
+                basePathMatchers.set(expressBasePath, matcher);
+              }
+              if (matcher.test(baseUrl)) {
+                path = `/${routeSegments.slice(mountSegmentCount).join('/')}`;
+              }
+            }
+          }
+        }
         const handler = await resolver(basePath, route, context.apiDoc);
         router[method.toLowerCase()](path, handler);
       }

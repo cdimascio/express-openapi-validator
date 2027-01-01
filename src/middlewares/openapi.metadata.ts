@@ -29,7 +29,8 @@ export function applyOpenApiMetadata(
     if (openApiContext.shouldIgnoreRoute(path)) {
       return next();
     }
-    const matched = lookupRoute(req, openApiContext.useRequestUrl);
+    const sensitive = !!req.app.enabled('case sensitive routing');
+    const matched = lookupRoute(req, openApiContext.useRequestUrl, sensitive);
     if (matched) {
       const { expressRoute, openApiRoute, pathParams, schema } = matched;
       if (!schema) {
@@ -61,7 +62,7 @@ export function applyOpenApiMetadata(
         (<any>req.openapi)._responseSchema = (<any>matched)._responseSchema;
       }
     } else if (
-      openApiContext.isManagedRoute(path) &&
+      openApiContext.isManagedRoute(path, sensitive) &&
       !openApiContext.ignoreUndocumented
     ) {
       throw new NotFound({
@@ -75,10 +76,10 @@ export function applyOpenApiMetadata(
   function lookupRoute(
     req: OpenApiRequest,
     useRequestUrl: boolean,
+    sensitive: boolean,
   ): OpenApiRequestMetadata {
     const path = (useRequestUrl ? req.url : req.originalUrl).split('?')[0];
     const strict = !!req.app.enabled('strict routing');
-    const sensitive = !!req.app.enabled('case sensitive routing');
     const optionsKey = `${strict}-${sensitive}`;
     let matchers = matchersByOptions.get(optionsKey);
     if (!matchers) {
