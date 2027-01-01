@@ -1,5 +1,6 @@
 import { stringify, Token, TokenData } from 'path-to-regexp';
 import { dereferenceParameter } from '../middlewares/parsers/util';
+import { localTarget } from '../middlewares/parsers/schema.traverser';
 import { OpenAPIFramework } from './index';
 import {
   OpenAPIFrameworkAPIContext,
@@ -70,6 +71,34 @@ export class OpenApiSpecLoader {
       visitApi(ctx: OpenAPIFrameworkAPIContext): void {
         const apiDoc = ctx.getApiDoc();
         const basePaths = ctx.basePaths;
+        // Bundling retains Path Item references. Resolve aliases before route
+        // discovery so the metadata and the later schema preprocessor agree.
+        for (const [path, item] of Object.entries(apiDoc.paths ?? {})) {
+          if (!item.$ref) continue;
+          let target = item;
+          const seen = new Set<OpenAPIV3.PathItemObject>();
+          while (target.$ref) {
+            if (seen.has(target)) {
+              throw new Error(`Circular path item reference at ${path}`);
+            }
+            seen.add(target);
+            const resolved = localTarget<OpenAPIV3.PathItemObject>(
+              apiDoc,
+              target.$ref,
+            );
+            if (
+              !resolved ||
+              typeof resolved !== 'object' ||
+              Array.isArray(resolved)
+            ) {
+              throw new Error(
+                `Cannot resolve path item reference ${target.$ref} at ${path}`,
+              );
+            }
+            target = resolved;
+          }
+          apiDoc.paths[path] = target;
+        }
         for (const bpa of basePaths) {
           const bp = bpa.replace(/\/$/, '');
           if (apiDoc.paths) {
