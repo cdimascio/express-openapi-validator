@@ -1,3 +1,4 @@
+import { extendSubschemaData, getSubschema } from 'ajv/dist/compile/validate/subschema';
 import { _, not } from 'ajv/dist/compile/codegen';
 import N from 'ajv/dist/compile/names';
 import { CodeKeywordDefinition, DataValidateFunction, DataValidationCxt } from 'ajv/dist/types';
@@ -187,17 +188,30 @@ function skipUndefinedResponseEntries(ajv: AjvInstance) {
     if (
       cxt.it.errSchemaPath === '#/properties/response' &&
       typeof cxt.schema === 'object' &&
-      !cxt.schema.$ref
+      !cxt.schema.$ref &&
+      // Ajv counts keys before validating entries. Keep its normal validation
+      // for maps with property limits rather than accepting a too-small body.
+      cxt.parentSchema.minProperties === undefined &&
+      cxt.parentSchema.maxProperties === undefined
     ) {
-      const { gen, data, subschema } = cxt;
+      const { gen, data, it, subschema } = cxt;
       cxt.subschema = (application, valid) => {
-        gen.if(_`${data}[${application.dataProp}] === undefined`, () => {
+        // Let Ajv emit the property read once. Reuse its local variable and
+        // path metadata so getters, coercion and errors keep the same key.
+        const entry = getSubschema(it, application);
+        extendSubschemaData(entry, it, application);
+        gen.if(_`${entry.data} === undefined`, () => {
           const proto = gen.const('proto', _`Object.getPrototypeOf(${data})`);
           gen.if(_`${proto} === Object.prototype || ${proto} === null`, () =>
             gen.code(_`continue`),
           );
         });
-        return subschema.call(cxt, application, valid);
+        const { errorPath, dataPathArr, parentDataProperty } = entry;
+        return subschema.call(
+          { it: { ...it, errorPath, dataPathArr, parentDataProperty } },
+          { ...application, dataProp: undefined, data: entry.data },
+          valid,
+        );
       };
     }
     code(cxt, ruleType);

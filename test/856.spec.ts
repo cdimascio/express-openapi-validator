@@ -5,10 +5,11 @@ import * as OpenApiValidator from '../src';
 import { ValidateResponseOpts } from '../src/framework/types';
 
 describe('#856 - undefined values in JSON response maps', () => {
-  function appFor(body: object, options: ValidateResponseOpts = {}, version = '3.0.3') {
+  function appFor(body: object, options: ValidateResponseOpts = {}, version = '3.0.3', limits = {}) {
     const app = express();
     const schema = {
       type: 'object',
+      ...limits,
       properties: { name: { type: 'string' } },
       additionalProperties: { type: 'string' },
     };
@@ -41,6 +42,20 @@ describe('#856 - undefined values in JSON response maps', () => {
       const body = Object.freeze({ missing: undefined, city: 'Delhi' });
       await request(appFor(body, {}, version)).get('/map').expect(200, { city: 'Delhi' });
       expect(body).to.have.own.property('missing');
+    });
+
+    it(`does not satisfy minProperties with an omitted entry (${version})`, async () => {
+      const limits = { minProperties: 1 };
+      await request(appFor({ missing: undefined }, {}, version, limits)).get('/map').expect(500);
+      await request(appFor({ city: 'Delhi' }, {}, version, limits))
+        .get('/map').expect(200, { city: 'Delhi' });
+    });
+
+    it(`reads a getter once for validation and once for JSON (${version})`, async () => {
+      let reads = 0;
+      const body = { get city() { return String(++reads); } };
+      await request(appFor(body, {}, version)).get('/map').expect(200, { city: '2' });
+      expect(reads).to.equal(2);
     });
   }
 
