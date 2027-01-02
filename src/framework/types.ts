@@ -34,6 +34,7 @@ export type SecurityHandlers = {
     req: Request,
     scopes: string[],
     schema: OpenAPIV3.SecuritySchemeObject,
+    res: Response,
   ) => boolean | Promise<boolean>;
 };
 

@@ -1,3 +1,4 @@
+import type { Response } from 'express';
 import {
   HttpError,
   InternalServerError,
@@ -86,7 +87,7 @@ export function security(
         securitySchemes,
         securityHandlers,
         securities,
-      ).executeHandlers(req);
+      ).executeHandlers(req, res);
 
       // TODO handle AND'd and OR'd security
       // This assumes OR only! i.e. at least one security passed authentication
@@ -145,6 +146,7 @@ class SecuritySchemes {
 
   public async executeHandlers(
     req: OpenApiRequest,
+    res: Response,
   ): Promise<(SecurityHandlerResult | SecurityHandlerResult[])[]> {
     // use a fallback handler if security handlers is not specified
     // This means if security handlers is specified, the user must define
@@ -188,7 +190,7 @@ class SecuritySchemes {
             // - return Promise<false>
             // everything else should be treated as false
             const securityScheme = <OpenAPIV3.SecuritySchemeObject>scheme;
-            const success = await handler(req, scopes, securityScheme);
+            const success = await handler(req, scopes, securityScheme, res);
             if (success === true) {
               return { success, attempted: true };
             } else {
