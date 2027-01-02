@@ -15,6 +15,28 @@ const fakeReq: OpenApiRequest = {
   openapi: { expressRoute: '/api/test' },
 } as any;
 describe(packageJson.name, () => {
+  it('ignores undefined additional response properties but validates defined values', () => {
+    const v = new ResponseValidator(cloneDeep(apiSpec), { strict: false, formats: {} });
+    const validators = v._getOrBuildValidator(fakeReq, {
+      200: {
+        description: 'String map',
+        content: {
+          'application/json': {
+            schema: { type: 'object', additionalProperties: { type: 'string' } },
+          },
+        },
+      },
+    });
+    const validate = (body: object) =>
+      v._validate({ validators, body, statusCode: 200, path: '/map', accepts: [] });
+
+    const body = { name: 'Alice', missing: undefined };
+    expect(() => validate(body)).not.to.throw();
+    expect(body).to.have.own.property('missing');
+    expect(() => validate({ missing: undefined, invalid: 42 })).to.throw();
+    expect(() => validate({ invalid: null })).to.throw();
+  });
+
   it('should validate the using default (in this case the error object)', async () => {
     const v = new ResponseValidator(cloneDeep(apiSpec), {
         formats: {
